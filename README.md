@@ -98,7 +98,9 @@ option takes a board, `-` means the built-in sample board.
 |---|---|
 | `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`) |
 | `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
-| `--bench <board> <report.txt>` | Time the 3D drawing and write a report |
+| `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
+| `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
+| `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |
 | `--view iso\|top\|bottom\|front\|back\|left\|right` | Preset view |
@@ -142,6 +144,7 @@ on Windows.
 | `src/i18n.rs` | Language choice and Fluent translations |
 | `src/sample.rs` | The built-in sample board |
 | `locales/` | Translation files, one folder per language |
+| `docs/PERFORMANCE.md` | Frame-time profile and proposed optimisations |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
 | `build.rs` | Puts the icon and version information into the Windows `.exe` |

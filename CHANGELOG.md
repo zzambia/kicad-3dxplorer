@@ -25,6 +25,22 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-28
+
+### Added
+- `--profile <report.txt> [frames]`: turns the board by itself as if dragged
+  and reports the mean, median and 90th percentile of each part of a frame:
+  interface build and layout, each renderer stage, image wrapping, GPUI
+  paint, GPU upload and present.
+- `--size <width>x<height>` sets the window size (for repeatable profiles).
+- The renderer records the time of each stage (edge lines, projection and
+  sorting, buffer allocation, raster; per-thread clear, triangles,
+  see-through pass, lines, downsampling; busiest against average worker).
+  `--bench` now prints this breakdown, plus the cost of starting the worker
+  threads and of creating new picture buffers.
+- `docs/PERFORMANCE.md`: the profile of a 619k-triangle board and a ranked
+  list of proposed optimisations.
+
 ## 0.3.2 — 2026-12-28
 
 ### Changed

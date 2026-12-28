@@ -3,6 +3,7 @@
 
 use crate::texture::{Detail, Texture};
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct V3 {
@@ -192,6 +193,34 @@ pub struct Frame {
     pub ids: Vec<u32>,
     /// Depth of each pixel (1/distance in perspective), for finding 3D points.
     pub depth: Vec<f32>,
+    /// Where the time went, for `--profile` and `--bench`.
+    pub stats: RenderStats,
+}
+
+/// Time spent in each stage of one `render` call. Wall-clock stages are in
+/// milliseconds; the `cpu_*` fields add up the time of all worker threads
+/// (so they show how the work inside the parallel raster stage is split).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderStats {
+    pub threads: usize,
+    pub bands: usize,
+    /// Triangles in the scene, and pieces that reached the raster stage.
+    pub tris_in: usize,
+    pub tris_kept: usize,
+    pub edges_ms: f32,
+    pub project_ms: f32,
+    pub alloc_ms: f32,
+    pub raster_ms: f32,
+    pub axes_ms: f32,
+    pub total_ms: f32,
+    pub cpu_clear_ms: f32,
+    pub cpu_tris_ms: f32,
+    pub cpu_ghost_ms: f32,
+    pub cpu_lines_ms: f32,
+    pub cpu_down_ms: f32,
+    /// Busiest worker in the raster stage, against the average: shows uneven bands.
+    pub busiest_ms: f32,
+    pub average_ms: f32,
 }
 
 /// Where a 3D point lands in a picture of size w x h, or None if behind the eye.
@@ -444,6 +473,9 @@ pub fn tri_normal(t: &Tri) -> V3 {
 
 /// Draw the scene. `details` holds optional sharper patches, one slot per texture.
 pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: usize, h: usize, opts: &RenderOptions) -> Frame {
+    let t_start = Instant::now();
+    let ms = |t: Instant| t.elapsed().as_secs_f32() * 1000.0;
+    let mut stats = RenderStats { tris_in: scene.tris.len(), ..Default::default() };
     let ss = opts.supersample.max(1);
     let (rw, rh) = (w * ss, h * ss);
     let b = cam.basis();
@@ -470,14 +502,19 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
     // (and never in wireframe, which draws no surfaces).
     let ghosts = opts.style != RenderStyle::Wireframe
         && opts.opacity.as_ref().map(|o| o.iter().any(|&a| a > HIDDEN && a < SOLID)).unwrap_or(false);
+    let t = Instant::now();
     let lines = if opts.style == RenderStyle::Solid { Vec::new() } else { project_edges(scene, &setup, opts, ss) };
+    stats.edges_ms = ms(t);
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
     // Bands are a whole number of output rows so each worker can also downsample its own band.
     let band = (rh.div_ceil(threads * 3).max(8)).div_ceil(ss) * ss;
     let nbands = rh.div_ceil(band);
+    stats.threads = threads;
+    stats.bands = nbands;
 
     // Stage 1 (parallel): project triangles and sort them into bands.
+    let t = Instant::now();
     let chunk = scene.tris.len().div_ceil(threads).max(1);
     let parts: Vec<(Vec<STri>, Vec<Vec<u32>>)> = std::thread::scope(|s| {
         let handles: Vec<_> = scene
@@ -507,6 +544,8 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
+    stats.project_ms = ms(t);
+    stats.tris_kept = parts.iter().map(|p| p.0.len()).sum();
 
     let mut line_bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
     for (i, l) in lines.iter().enumerate() {
@@ -526,10 +565,15 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
     let write_color = opts.style != RenderStyle::Wireframe;
 
     // Stage 2 (parallel): each band clears, rasterizes and downsamples itself.
+    let t = Instant::now();
     let mut bgra = vec![0u8; w * h * 4];
     let mut out_ids = vec![u32::MAX; w * h];
     let mut out_depth = vec![f32::NEG_INFINITY; w * h];
     let out_rows = band / ss;
+    stats.alloc_ms = ms(t);
+    let t = Instant::now();
+    // Per-thread time of each step, in microseconds: [clear, tris, ghost, lines, down, total].
+    let cpu: Vec<[u64; 6]>;
     {
         let parts = &parts;
         let textures = &scene.textures;
@@ -544,10 +588,13 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
             .collect();
         let (lines, line_bins, line_ctx) = (&lines, &line_bins, &line_ctx);
         let jobs = &jobs;
-        std::thread::scope(|s| {
-            for _ in 0..threads.min(nbands) {
+        cpu = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..threads.min(nbands)).map(|_| {
                 let next = &next;
                 s.spawn(move || {
+                    let us = |t: Instant| t.elapsed().as_micros() as u64;
+                    let mut tm = [0u64; 6];
+                    let t_thread = Instant::now();
                     let mut color: Vec<u32> = Vec::new();
                     let mut depth: Vec<f32> = Vec::new();
                     let mut ids: Vec<u32> = Vec::new();
@@ -558,6 +605,7 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
                             break;
                         }
                         let Some((out_px, out_id, out_dp)) = jobs[bi].lock().unwrap().take() else { continue };
+                        let t = Instant::now();
                         let y0 = bi * band;
                         let rows = band.min(rh - y0);
                         let n = rows * rw;
@@ -576,9 +624,13 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
                             ]);
                             color.extend(std::iter::repeat_n(px, rw));
                         }
+                        tm[0] += us(t);
+                        let t = Instant::now();
                         for (stris, bins) in parts {
                             raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut color, &mut depth, &mut ids, write_color, None);
                         }
+                        tm[1] += us(t);
+                        let t = Instant::now();
                         if ghosts {
                             // See-through components: keep only their nearest surface in
                             // front of the solid picture, then blend it over by its opacity.
@@ -602,18 +654,38 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
                                 }
                             }
                         }
+                        tm[2] += us(t);
+                        let t = Instant::now();
                         raster_lines(lines, &line_bins[bi], line_ctx, rw, y0, rows, &mut color, &depth);
+                        tm[3] += us(t);
+                        let t = Instant::now();
                         downsample(&color, &ids, &depth, rw, rows, ss, w, out_px, out_id, out_dp);
+                        tm[4] += us(t);
                     }
-                });
-            }
+                    tm[5] = us(t_thread);
+                    tm
+                })
+            }).collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
         });
     }
+    stats.raster_ms = ms(t);
+    let sum = |k: usize| cpu.iter().map(|c| c[k]).sum::<u64>() as f32 / 1000.0;
+    stats.cpu_clear_ms = sum(0);
+    stats.cpu_tris_ms = sum(1);
+    stats.cpu_ghost_ms = sum(2);
+    stats.cpu_lines_ms = sum(3);
+    stats.cpu_down_ms = sum(4);
+    stats.busiest_ms = cpu.iter().map(|c| c[5]).max().unwrap_or(0) as f32 / 1000.0;
+    stats.average_ms = sum(5) / cpu.len().max(1) as f32;
 
+    let t = Instant::now();
     if opts.axes {
         draw_axes(&mut bgra, w, h, &setup.b);
     }
-    Frame { w, h, bgra, ids: out_ids, depth: out_depth }
+    stats.axes_ms = ms(t);
+    stats.total_ms = ms(t_start);
+    Frame { w, h, bgra, ids: out_ids, depth: out_depth, stats }
 }
 
 /// An edge line ready for drawing, in supersampled screen pixels.

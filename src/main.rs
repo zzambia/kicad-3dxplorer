@@ -182,6 +182,39 @@ struct ViewState {
     /// Which version of the measurements is drawn on `image`.
     overlay: Option<u64>,
     last_ms: f32,
+    /// Timing of the current frame, for `--profile`.
+    prof: FrameTiming,
+}
+
+/// Where one window frame's time went (filled while drawing, read by `--profile`).
+#[derive(Clone, Copy, Default)]
+struct FrameTiming {
+    /// When `Viewer::render` started building the interface.
+    start: Option<Instant>,
+    /// Building and laying out the interface, up to the 3D view's turn.
+    ui_ms: f32,
+    /// The 3D picture was drawn again this frame.
+    fresh: bool,
+    stats: render::RenderStats,
+    /// Copying the picture, drawing the measurements and wrapping it as a GPUI image.
+    image_ms: f32,
+    /// When the 3D view's picture was ready, and when it was painted: in
+    /// between GPUI prepares and paints the rest of the interface.
+    prepared: Option<Instant>,
+    painted: Option<Instant>,
+    w: usize,
+    h: usize,
+    scale: f32,
+    ss: usize,
+}
+
+/// `--profile <report.txt> [frames]`: turn the board by itself, as if dragged,
+/// and write where each frame's time went.
+struct Profile {
+    path: PathBuf,
+    frames: u32,
+    seen: u32,
+    rows: Vec<(f32, f32, FrameTiming)>,
 }
 
 /// Measurements drawn over the 3D view.
@@ -260,6 +293,7 @@ struct Viewer {
     fast_until: Option<Instant>,
     version: u64,
     shot: Option<Screenshot>,
+    profile: Option<Profile>,
     /// Sharper texture patches for the part of the board being looked at (top, bottom).
     detail: [Option<Arc<Detail>>; 2],
     detail_busy: bool,
@@ -339,6 +373,7 @@ impl Viewer {
             fast_until: None,
             version: 0,
             shot: shot.map(|path| Screenshot { path, frames: 0 }),
+            profile: None,
             detail: [None, None],
             detail_busy: false,
             detail_gen: 0,
@@ -450,6 +485,36 @@ impl Viewer {
         self.cam.target = self.scene.center;
         self.cam.dist = self.fit_distance();
         self.preset = Some(p);
+    }
+
+    /// `--profile`: note the frame that just ended, turn the board a little as if
+    /// it were being dragged, and write the report when enough frames are in.
+    fn profile_step(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.profile else { return };
+        let prev = self.view.borrow().prof;
+        p.seen += 1;
+        // The first frames load the board and fill caches: leave them out.
+        if p.seen > 20 && prev.fresh {
+            if let (Some(start), Some(painted)) = (prev.start, prev.painted) {
+                let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f32() * 1000.0;
+                p.rows.push((ms(start, now), ms(painted, now), prev));
+            }
+        }
+        if p.rows.len() as u32 >= p.frames {
+            let report = profile_report(&p.rows, self.scene.tris.len());
+            if let Some(dir) = p.path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(&p.path, report) {
+                eprintln!("{e}");
+            }
+            cx.quit();
+            return;
+        }
+        self.cam.yaw += 1.5;
+        self.preset = None;
+        self.fast_until = Some(now + Duration::from_millis(220));
+        window.request_animation_frame();
     }
 
     fn quality(&self) -> usize {
@@ -1778,6 +1843,10 @@ fn natural_key(s: &str) -> (String, u64, String) {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_start = Instant::now();
+        self.profile_step(frame_start, window, cx);
+        self.view.borrow_mut().prof = FrameTiming { start: Some(frame_start), ..Default::default() };
+
         // Screenshot mode: draw ~120 frames, save the window picture, quit.
         if let Some(shot) = &mut self.shot {
             shot.frames += 1;
@@ -1849,6 +1918,7 @@ impl Render for Viewer {
         let vis = self.vis_ver;
         let opacity = self.opacity.clone();
         let state = self.view.clone();
+        let state_paint = self.view.clone();
         let highlight = self.selected.map(|i| i as u32 + 1);
         let dark = self.bg_dark(cx);
         let axes = self.axes;
@@ -1870,6 +1940,10 @@ impl Render for Viewer {
                 let mut st = state.borrow_mut();
                 st.bounds = Some(bounds);
                 st.scale = scale;
+                if let Some(t) = st.prof.start {
+                    st.prof.ui_ms = t.elapsed().as_secs_f32() * 1000.0;
+                }
+                (st.prof.w, st.prof.h, st.prof.scale, st.prof.ss) = (w, h, scale, ss);
                 let fresh = st.key.as_ref() != Some(&key) || st.image.is_none();
                 if fresh {
                     let t0 = Instant::now();
@@ -1879,11 +1953,14 @@ impl Render for Viewer {
                     opts.opacity = Some(opacity.clone());
                     let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
                     st.base = std::mem::take(&mut frame.bgra);
+                    st.prof.fresh = true;
+                    st.prof.stats = frame.stats;
                     st.frame = Some(frame);
                     st.key = Some(key);
                     st.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
                 }
                 if fresh || st.overlay != Some(overlay_ver) {
+                    let t0 = Instant::now();
                     // Measurements go on a copy, so moving the mouse never redraws the 3D.
                     let mut buf = st.base.clone();
                     marks.draw(&mut buf, w, h, &cam, scale);
@@ -1894,14 +1971,16 @@ impl Render for Viewer {
                         }
                     }
                     st.overlay = Some(overlay_ver);
+                    st.prof.image_ms = t0.elapsed().as_secs_f32() * 1000.0;
                 }
+                st.prof.prepared = Some(Instant::now());
                 st.image.clone()
             },
             move |bounds, image, window, _cx| {
                 if let Some(img) = image {
                     let _ = window.paint_image(bounds, bounds, Corners::default(), img, 0, false);
                 }
-                let _ = &bounds;
+                state_paint.borrow_mut().prof.painted = Some(Instant::now());
             },
         )
         .size_full();
@@ -2010,6 +2089,24 @@ fn bench(argv: &[String]) -> bool {
     let t0 = Instant::now();
     let mut v = Viewer::new(board, None);
     let mut log = format!("load {:.0} ms, {} triangles\n", t0.elapsed().as_secs_f32() * 1000.0, v.scene.tris.len());
+    // Fixed costs paid on every frame, before any drawing.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let t = Instant::now();
+    for _ in 0..20 {
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| std::hint::black_box(0));
+            }
+        });
+    }
+    log += &format!("starting and joining {threads} threads: {:.2} ms each time (twice per frame)\n", t.elapsed().as_secs_f32() * 1000.0 / 20.0);
+    let t = Instant::now();
+    for _ in 0..10 {
+        let b = vec![0u8; 1600 * 1100 * 12];
+        std::hint::black_box(&b);
+        let _ = std::hint::black_box(b.iter().step_by(4096).map(|&x| x as u32).sum::<u32>());
+    }
+    log += &format!("new 1600x1100 output buffers (21 MB, touched): {:.2} ms each\n", t.elapsed().as_secs_f32() * 1000.0 / 10.0);
     let t = Instant::now();
     let n_edges = v.scene.edges().len();
     log += &format!("edges: {n_edges} in {:.0} ms\n", t.elapsed().as_secs_f32() * 1000.0);
@@ -2023,6 +2120,7 @@ fn bench(argv: &[String]) -> bool {
         ("still hidden x2", 1600, 1100, 2, RenderStyle::HiddenLine),
     ] {
         let mut times = Vec::new();
+        let mut last = render::RenderStats::default();
         for _ in 0..6 {
             v.cam.yaw += 4.0;
             let mut opts = screen_options(style, true, ss, 1.0);
@@ -2030,9 +2128,15 @@ fn bench(argv: &[String]) -> bool {
             let t = Instant::now();
             let f = render::render(&v.scene, &[], &v.cam, w, h, &opts);
             times.push(t.elapsed().as_secs_f32() * 1000.0);
+            last = f.stats;
             std::hint::black_box(f);
         }
         log += &format!("{label}: {:?} ms\n", times.iter().map(|t| t.round() as i32).collect::<Vec<_>>());
+        let s = last;
+        log += &format!(
+            "    last: edges {:.1}, project {:.1}, alloc {:.1}, raster {:.1} (cpu: clear {:.1}, tris {:.1}, ghost {:.1}, lines {:.1}, down {:.1}; busiest {:.1} vs avg {:.1}), kept {} of {}\n",
+            s.edges_ms, s.project_ms, s.alloc_ms, s.raster_ms, s.cpu_clear_ms, s.cpu_tris_ms, s.cpu_ghost_ms, s.cpu_lines_ms, s.cpu_down_ms, s.busiest_ms, s.average_ms, s.tris_kept, s.tris_in
+        );
     }
     if let (Some(b), Some(m)) = (&v.board, &v.masks) {
         let t = Instant::now();
@@ -2042,6 +2146,51 @@ fn bench(argv: &[String]) -> bool {
     }
     let _ = std::fs::write(out, log);
     true
+}
+
+/// The `--profile` report: mean, median and 90th percentile of each part of a frame.
+fn profile_report(rows: &[(f32, f32, FrameTiming)], tris: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let Some(first) = rows.first().map(|r| r.2) else { return "no frames\n".into() };
+    let st = |r: &(f32, f32, FrameTiming)| r.2.stats;
+    let _ = writeln!(out, "KiCad 3Dxplorer {} frame profile ({} frames while turning the board)", env!("CARGO_PKG_VERSION"), rows.len());
+    let _ = writeln!(
+        out,
+        "3D view {}x{} px (scale {:.2}, supersampling {}x), {} threads, {} bands, {} triangles ({} reached the raster stage)\n",
+        first.w, first.h, first.scale, first.ss, first.stats.threads, first.stats.bands, tris, first.stats.tris_kept
+    );
+    let _ = writeln!(out, "{:<52} {:>8} {:>8} {:>8}", "ms", "mean", "median", "p90");
+    let line = |out: &mut String, name: &str, f: &dyn Fn(&(f32, f32, FrameTiming)) -> f32| {
+        let mut v: Vec<f32> = rows.iter().map(f).collect();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+        let _ = writeln!(out, "{name:<52} {mean:>8.2} {:>8.2} {:>8.2}", at(0.5), at(0.9));
+    };
+    line(&mut out, "WHOLE FRAME (time between frames)", &|r| r.0);
+    line(&mut out, "  interface build + layout (before the 3D view)", &|r| r.2.ui_ms);
+    line(&mut out, "  3D picture (software renderer)", &|r| st(r).total_ms);
+    line(&mut out, "    edge lines (line styles only)", &|r| st(r).edges_ms);
+    line(&mut out, "    project + sort triangles into bands", &|r| st(r).project_ms);
+    line(&mut out, "    allocate output buffers", &|r| st(r).alloc_ms);
+    line(&mut out, "    raster stage (wall clock)", &|r| st(r).raster_ms);
+    line(&mut out, "    axes", &|r| st(r).axes_ms);
+    line(&mut out, "  wrap picture as GPUI image (copy + measurements)", &|r| r.2.image_ms);
+    line(&mut out, "  rest of the interface: GPUI prepaint + paint", &|r| match (r.2.prepared, r.2.painted) {
+        (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f32() * 1000.0,
+        _ => 0.0,
+    });
+    line(&mut out, "  after painting: GPU upload, present, next frame", &|r| r.1);
+    let _ = writeln!(out, "\nraster stage, summed over all worker threads (CPU ms):");
+    line(&mut out, "  clear to background", &|r| st(r).cpu_clear_ms);
+    line(&mut out, "  triangles (depth test, texture sampling)", &|r| st(r).cpu_tris_ms);
+    line(&mut out, "  see-through pass", &|r| st(r).cpu_ghost_ms);
+    line(&mut out, "  edge lines", &|r| st(r).cpu_lines_ms);
+    line(&mut out, "  downsample + copy out", &|r| st(r).cpu_down_ms);
+    line(&mut out, "  busiest worker (wall)", &|r| st(r).busiest_ms);
+    line(&mut out, "  average worker (wall)", &|r| st(r).average_ms);
+    out
 }
 
 /// `--export <board|-> <picture.png|jpg>`: save a picture of the 3D view without a window.
@@ -2200,9 +2349,11 @@ fn main() {
     let mut zoom: f32 = 1.0;
     let mut camera: Option<Vec<f32>> = None;
     let mut theme = ThemeChoice::System;
+    let mut profile: Option<(PathBuf, u32)> = None;
+    let mut win_size = (1360.0f32, 860.0f32);
     // Sidebar sections to open (numbers 0..3), for pictures of the window.
     let mut open: Option<Vec<usize>> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
         if a == "--theme" {
             theme = match args.next().unwrap_or_default().to_ascii_lowercase().as_str() {
@@ -2226,6 +2377,22 @@ fn main() {
             shot = args.next().map(PathBuf::from);
         } else if let Some(v) = a.strip_prefix("--screenshot=") {
             shot = Some(PathBuf::from(v));
+        } else if a == "--profile" {
+            // --profile <report.txt> [frames]
+            let path = PathBuf::from(args.next().unwrap_or_else(|| "profile.txt".into()));
+            let mut frames = 150;
+            if let Some(n) = args.peek().and_then(|n| n.parse::<u32>().ok()) {
+                frames = n.clamp(10, 5000);
+                args.next();
+            }
+            profile = Some((path, frames));
+        } else if a == "--size" {
+            // --size 1920x1080 (window size in logical pixels)
+            if let Some((w, h)) = args.next().and_then(|s| s.split_once(['x', 'X']).map(|(w, h)| (w.trim().parse().ok(), h.trim().parse().ok()))) {
+                if let (Some(w), Some(h)) = (w, h) {
+                    win_size = (f32::max(w, 800.0), f32::max(h, 500.0));
+                }
+            }
         } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" {
             args.next();
         } else if a == "--measure-mode" || a == "--ortho" {
@@ -2236,9 +2403,10 @@ fn main() {
 
     gpui_kit::application().with_assets(AppAssets).run(move |cx| {
         gpui_kit::init(cx);
-        let shooting = shot.is_some();
+        // Screenshots and profiles run in the background, without taking the focus.
+        let shooting = shot.is_some() || profile.is_some();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(860.0)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(win_size.0), px(win_size.1)), cx))),
             // No system title bar: the app draws its own, with the window buttons.
             titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
             focus: !shooting,
@@ -2247,11 +2415,15 @@ fn main() {
             window_min_size: Some(size(px(800.0), px(500.0))),
             ..TitleBar::window_options()
         };
-        let (file, shot) = (file.clone(), shot.clone());
+        let (file, shot, profile) = (file.clone(), shot.clone(), profile.clone());
         gpui_kit::open_window(options, cx, move |window, cx| {
             apply_theme(theme, window, cx);
+            if profile.is_some() {
+                send_to_back(window);
+            }
             cx.new(|_| {
             let mut v = Viewer::new(file, shot);
+            v.profile = profile.map(|(path, frames)| Profile { path, frames, seen: 0, rows: Vec::new() });
             if let Some(p) = view {
                 v.apply_preset(p);
             }
