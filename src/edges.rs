@@ -13,6 +13,8 @@ pub struct Edge {
     /// true: always drawn (border or crease); false: drawn only where the
     /// surface turns away from the viewer (silhouette).
     pub hard: bool,
+    /// 0 = board, n = footprint n-1 (for hiding or fading a component).
+    pub obj: u32,
 }
 
 /// Faces meeting at more than this angle form a visible crease.
@@ -83,11 +85,12 @@ fn group_edges(tris: &[Tri], normals: &[V3], idx: &[u32], out: &mut Vec<Edge>) {
             e.2 = e.2.saturating_add(1);
         }
     }
+    let obj = idx.first().map(|&i| tris[i as usize].obj).unwrap_or(0);
     for (key, (t1, t2, count)) in edges {
         let (a, b) = (pos[(key >> 32) as usize], pos[(key & 0xffff_ffff) as usize]);
         let n1 = normals.get(t1 as usize).copied().unwrap_or_default();
         if count != 2 || t2 == u32::MAX {
-            out.push(Edge { a, b, n1, n2: n1, hard: true });
+            out.push(Edge { a, b, n1, n2: n1, hard: true, obj });
             continue;
         }
         let n2 = normals.get(t2 as usize).copied().unwrap_or_default();
@@ -97,6 +100,6 @@ fn group_edges(tris: &[Tri], normals: &[V3], idx: &[u32], out: &mut Vec<Edge>) {
         if c > FLAT_COS {
             continue;
         }
-        out.push(Edge { a, b, n1, n2, hard: c < CREASE_COS });
+        out.push(Edge { a, b, n1, n2, hard: c < CREASE_COS, obj });
     }
 }

@@ -173,11 +173,14 @@ pub struct RenderOptions {
     pub ink: [f32; 3],
     /// Edge line width in output pixels.
     pub line_width: f32,
+    /// Opacity of each component (index = footprint), 0 = hidden, 1 = solid.
+    /// None: every component solid.
+    pub opacity: Option<Arc<Vec<f32>>>,
 }
 
 impl RenderOptions {
     pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
-        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0 }
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None }
     }
 }
 
@@ -260,6 +263,8 @@ struct STri {
     lod: f32,
     /// Drawing styles: show the texture as pale grey.
     paper: bool,
+    /// Opacity of the component; below 1 it is drawn in the see-through pass.
+    alpha: f32,
 }
 
 struct Setup {
@@ -278,12 +283,31 @@ struct Setup {
     /// Texel count of each texture, for picking the level of detail.
     texels: Vec<f32>,
     style: RenderStyle,
+    opacity: Option<Arc<Vec<f32>>>,
 }
 
+/// Opacity at or above this is drawn as solid.
+const SOLID: f32 = 0.995;
+/// Opacity at or below this is not drawn at all.
+const HIDDEN: f32 = 0.005;
+
 impl Setup {
+    /// Opacity of an object: the board is always solid.
+    #[inline]
+    fn alpha_of(&self, obj: u32) -> f32 {
+        if obj == 0 {
+            return 1.0;
+        }
+        self.opacity.as_ref().and_then(|o| o.get(obj as usize - 1).copied()).unwrap_or(1.0).clamp(0.0, 1.0)
+    }
+
     /// Project one triangle (with near-plane clipping) and push the visible pieces.
     #[inline]
     fn push(&self, t: &Tri, n: V3, out: &mut Vec<STri>) {
+        let alpha = self.alpha_of(t.obj);
+        if alpha <= HIDDEN {
+            return;
+        }
         let b = &self.b;
         let mut vs = [(v3(0.0, 0.0, 0.0), [0.0f32; 2]); 4];
         for i in 0..3 {
@@ -377,6 +401,7 @@ impl Setup {
                 bbox: [minx, miny, maxx, maxy],
                 lod,
                 paper: matches!(self.style, RenderStyle::HiddenLine | RenderStyle::Wireframe),
+                alpha,
             });
         }
     }
@@ -438,8 +463,13 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
         highlight: opts.highlight,
         texels: scene.textures.iter().map(|t| (t.w * t.h) as f32).collect(),
         style: opts.style,
+        opacity: opts.opacity.clone(),
         b,
     };
+    // A see-through pass is only needed when some component is partly transparent
+    // (and never in wireframe, which draws no surfaces).
+    let ghosts = opts.style != RenderStyle::Wireframe
+        && opts.opacity.as_ref().map(|o| o.iter().any(|&a| a > HIDDEN && a < SOLID)).unwrap_or(false);
     let lines = if opts.style == RenderStyle::Solid { Vec::new() } else { project_edges(scene, &setup, opts, ss) };
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
@@ -521,6 +551,7 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
                     let mut color: Vec<u32> = Vec::new();
                     let mut depth: Vec<f32> = Vec::new();
                     let mut ids: Vec<u32> = Vec::new();
+                    let (mut gcolor, mut gdepth, mut gids, mut galpha): (Vec<u32>, Vec<f32>, Vec<u32>, Vec<f32>) = Default::default();
                     loop {
                         let bi = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if bi >= nbands {
@@ -546,7 +577,30 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
                             color.extend(std::iter::repeat_n(px, rw));
                         }
                         for (stris, bins) in parts {
-                            raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut color, &mut depth, &mut ids, write_color);
+                            raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut color, &mut depth, &mut ids, write_color, None);
+                        }
+                        if ghosts {
+                            // See-through components: keep only their nearest surface in
+                            // front of the solid picture, then blend it over by its opacity.
+                            gcolor.clear();
+                            gcolor.resize(n, 0);
+                            gdepth.clear();
+                            gdepth.resize(n, f32::NEG_INFINITY);
+                            gids.clear();
+                            gids.resize(n, u32::MAX);
+                            galpha.clear();
+                            galpha.resize(n, 0.0);
+                            for (stris, bins) in parts {
+                                raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut gcolor, &mut gdepth, &mut gids, true, Some((&depth, &mut galpha)));
+                            }
+                            for i in 0..n {
+                                if gdepth[i].is_finite() {
+                                    color[i] = blend(color[i], gcolor[i], galpha[i]);
+                                    if galpha[i] >= 0.5 {
+                                        ids[i] = gids[i];
+                                    }
+                                }
+                            }
                         }
                         raster_lines(lines, &line_bins[bi], line_ctx, rw, y0, rows, &mut color, &depth);
                         downsample(&color, &ids, &depth, rw, rows, ss, w, out_px, out_id, out_dp);
@@ -568,6 +622,8 @@ struct SLine {
     y: [f32; 2],
     k: [f32; 2],
     bbox: [i32; 4],
+    /// Opacity of the component the line belongs to.
+    alpha: f32,
 }
 
 struct LineCtx {
@@ -593,6 +649,10 @@ fn project_edges(scene: &Scene, setup: &Setup, opts: &RenderOptions, ss: usize) 
                 s.spawn(move || {
                     let mut out = Vec::new();
                     for e in es {
+                        let alpha = setup.alpha_of(e.obj);
+                        if alpha <= HIDDEN {
+                            continue;
+                        }
                         if !e.hard {
                             // A silhouette: one face looks at us, the other away.
                             let v = if setup.perspective { b.eye - (e.a + e.b) * 0.5 } else { -b.fwd };
@@ -633,7 +693,7 @@ fn project_edges(scene: &Scene, setup: &Setup, opts: &RenderOptions, ss: usize) 
                         if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
                             continue;
                         }
-                        out.push(SLine { x: [x0, x1], y: [y0, y1], k: [k0, k1], bbox });
+                        out.push(SLine { x: [x0, x1], y: [y0, y1], k: [k0, k1], bbox, alpha });
                     }
                     out
                 })
@@ -688,7 +748,7 @@ fn raster_lines(lines: &[SLine], list: &[u32], c: &LineCtx, rw: usize, y0: usize
                             }
                         }
                     }
-                    color[idx] = c.ink;
+                    color[idx] = if l.alpha >= SOLID { c.ink } else { blend(color[idx], c.ink, l.alpha) };
                 }
             }
         }
@@ -731,6 +791,15 @@ fn downsample(color: &[u32], ids: &[u32], depth: &[f32], rw: usize, rows: usize,
     }
 }
 
+/// Mix two packed colours: `a` covered by `b` at opacity `t`.
+#[inline]
+fn blend(a: u32, b: u32, t: f32) -> u32 {
+    let t = (t.clamp(0.0, 1.0) * 256.0) as u32;
+    let s = 256 - t;
+    let ch = |sh: u32| ((((a >> sh) & 0xff) * s + ((b >> sh) & 0xff) * t) >> 8) << sh;
+    ch(0) | ch(8) | ch(16)
+}
+
 #[inline]
 fn pack(c: [f32; 3]) -> u32 {
     let r = (c[0].clamp(0.0, 1.0) * 255.0) as u32;
@@ -752,10 +821,16 @@ fn raster_band(
     depth: &mut [f32],
     ids: &mut [u32],
     write_color: bool,
+    // The see-through pass: depth of the solid picture (surfaces must be in
+    // front of it) and where to note each pixel's opacity. None: solid pass.
+    mut ghost: Option<(&[f32], &mut [f32])>,
 ) {
     let y1 = (y0 + rows) as i32 - 1;
     for &ti in list {
         let t = &stris[ti as usize];
+        if (t.alpha < SOLID) != ghost.is_some() {
+            continue;
+        }
         let area = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]);
         if area.abs() < 1e-10 {
             continue;
@@ -800,6 +875,11 @@ fn raster_band(
                 if k <= depth[i] {
                     continue;
                 }
+                if let Some((solid, _)) = &ghost {
+                    if k <= solid[i] {
+                        continue;
+                    }
+                }
                 if !write_color {
                     depth[i] = k;
                     ids[i] = t.obj;
@@ -832,6 +912,9 @@ fn raster_band(
                 depth[i] = k;
                 color[i] = pxv;
                 ids[i] = t.obj;
+                if let Some((_, alpha)) = &mut ghost {
+                    alpha[i] = t.alpha;
+                }
             }
         }
     }

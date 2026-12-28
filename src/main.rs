@@ -17,12 +17,13 @@ mod texture;
 mod vrml;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarMode};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode, TitleBar};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::cell::RefCell;
@@ -154,6 +155,8 @@ struct RenderKey {
     axes: bool,
     detail: u64,
     style: RenderStyle,
+    /// Version of the components' visibility and opacity.
+    vis: u64,
 }
 
 #[derive(Default)]
@@ -263,7 +266,17 @@ struct Viewer {
     pending: Option<V3>,
     hover: Option<(V3, bool)>,
     /// Points worth snapping to, in scene coordinates.
-    snap_points: Vec<V3>,
+    snap_points: Vec<(V3, u32)>,
+    /// Components hidden by hand (index = footprint).
+    hidden: Vec<bool>,
+    /// Opacity chosen for each component, 0..1 (kept while it is hidden).
+    alpha: Vec<f32>,
+    /// What the renderer gets: 0 for hidden, else the opacity.
+    opacity: Arc<Vec<f32>>,
+    vis_ver: u64,
+    /// The opacity slider of the selected component, and which one it shows.
+    opacity_slider: Option<Entity<SliderState>>,
+    slider_for: Option<usize>,
     /// Bumped whenever the measurements drawn on the view change.
     overlay_ver: u64,
     /// Height of the component list, fitted to the room left in the sidebar.
@@ -327,6 +340,12 @@ impl Viewer {
             pending: None,
             hover: None,
             snap_points: Vec::new(),
+            hidden: Vec::new(),
+            alpha: Vec::new(),
+            opacity: Arc::new(Vec::new()),
+            vis_ver: 0,
+            opacity_slider: None,
+            slider_for: None,
             overlay_ver: 0,
             list_h: Rc::new(std::cell::Cell::new(380.0)),
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
@@ -377,6 +396,10 @@ impl Viewer {
     fn set_board(&mut self, board: Board) {
         self.masks = Some(LayerMasks::build(&board));
         self.snap_points = snap_points(&board);
+        self.hidden = vec![false; board.footprints.len()];
+        self.alpha = vec![1.0; board.footprints.len()];
+        self.slider_for = None;
+        self.update_opacity();
         self.board = Some(Arc::new(board));
         self.selected = None;
         self.measures.clear();
@@ -579,7 +602,10 @@ impl Viewer {
             let eye = cam.basis().eye;
             let tol = 0.4 + cam.units_per_pixel(f.h as f32) * 3.0;
             let mut best: Option<(f32, V3)> = None;
-            for &p in &self.snap_points {
+            for &(p, obj) in &self.snap_points {
+                if obj > 0 && self.opacity.get(obj as usize - 1).map(|&a| a <= 0.005).unwrap_or(false) {
+                    continue;
+                }
                 let Some((sx, sy)) = render::project(&cam, f.w, f.h, p) else { continue };
                 let d2 = (sx - x).powi(2) + (sy - y).powi(2);
                 if d2 > radius * radius || best.map(|(bd, _)| d2 >= bd).unwrap_or(false) {
@@ -626,6 +652,61 @@ impl Viewer {
         if on {
             self.open_sections[3] = true;
         }
+    }
+
+    /// Recompute what the renderer gets from the hidden flags and opacities.
+    fn update_opacity(&mut self) {
+        let v: Vec<f32> = self.alpha.iter().zip(&self.hidden).map(|(&a, &h)| if h { 0.0 } else { a }).collect();
+        self.opacity = Arc::new(v);
+        self.vis_ver += 1;
+        // Measuring hover may have snapped to a part that is now hidden.
+        self.overlay_ver += 1;
+    }
+
+    fn toggle_hidden(&mut self, i: usize) {
+        if let Some(h) = self.hidden.get_mut(i) {
+            *h = !*h;
+            // Showing a part that was faded all the way out brings it back solid.
+            if !*h && self.alpha[i] <= 0.005 {
+                self.alpha[i] = 1.0;
+                self.slider_for = None;
+            }
+            self.update_opacity();
+        }
+    }
+
+    /// Show only component `i` (and the board).
+    fn isolate(&mut self, i: usize) {
+        for (k, h) in self.hidden.iter_mut().enumerate() {
+            *h = k != i;
+        }
+        if self.alpha.get(i).map(|&a| a <= 0.005).unwrap_or(false) {
+            self.alpha[i] = 1.0;
+            self.slider_for = None;
+        }
+        self.update_opacity();
+    }
+
+    fn set_all_hidden(&mut self, hidden: bool) {
+        self.hidden.iter_mut().for_each(|h| *h = hidden);
+        self.update_opacity();
+    }
+
+    fn all_solid(&mut self) {
+        self.alpha.iter_mut().for_each(|a| *a = 1.0);
+        self.hidden.iter_mut().for_each(|h| *h = false);
+        self.slider_for = None;
+        self.update_opacity();
+    }
+
+    /// Draw at the quick quality for a moment (while a slider moves), then sharp again.
+    fn quick_preview(&mut self, cx: &mut Context<Self>) {
+        self.fast_until = Some(Instant::now() + Duration::from_millis(220));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(260)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     fn clear_measures(&mut self) {
@@ -842,6 +923,7 @@ impl Viewer {
         let mut opts = screen_options(self.style, dark, if factor > 1 { 2 } else { 3 }, ui_scale);
         opts.highlight = self.selected.map(|i| i as u32 + 1);
         opts.axes = self.axes;
+        opts.opacity = Some(self.opacity.clone());
         let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
         let marks = OverlayData { measures: self.measures.clone(), ..Default::default() };
         let task = cx.background_executor().spawn(async move {
@@ -876,6 +958,7 @@ impl Viewer {
         let job = sheet::SheetJob {
             scene: self.scene.clone(),
             details: self.detail.to_vec(),
+            opacity: Some(self.opacity.clone()),
             cam: self.cam,
             layout,
             style: self.style,
@@ -916,29 +999,31 @@ impl Viewer {
 
 /// Points a measurement can snap to: pad and via centres on each copper
 /// face, and the corners of the board outline (scene coordinates: y up).
-fn snap_points(board: &Board) -> Vec<V3> {
+/// Each point comes with its owner: 0 for the board, n for footprint n-1.
+fn snap_points(board: &Board) -> Vec<(V3, u32)> {
     let t = board.thickness as f32;
     let at = |p: pcb::P, z: f32| v3(p.0 as f32, -p.1 as f32, z);
     let mut pts = Vec::new();
-    for fp in &board.footprints {
+    for (i, fp) in board.footprints.iter().enumerate() {
+        let obj = i as u32 + 1;
         for pad in &fp.pads {
             let all = pad.on("*.Cu") || pad.drill.is_some();
             if all || pad.on("F.Cu") {
-                pts.push(at(pad.pos, t));
+                pts.push((at(pad.pos, t), obj));
             }
             if all || pad.on("B.Cu") {
-                pts.push(at(pad.pos, 0.0));
+                pts.push((at(pad.pos, 0.0), obj));
             }
         }
     }
     for via in &board.vias {
-        pts.push(at(via.pos, t));
-        pts.push(at(via.pos, 0.0));
+        pts.push((at(via.pos, t), 0));
+        pts.push((at(via.pos, 0.0), 0));
     }
     for ring in &board.outline {
         for &p in ring {
-            pts.push(at(p, t));
-            pts.push(at(p, 0.0));
+            pts.push((at(p, t), 0));
+            pts.push((at(p, 0.0), 0));
         }
     }
     pts
@@ -1022,8 +1107,9 @@ fn info_row(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: 
         .justify_between()
         .gap_2()
         .text_sm()
-        .child(div().text_color(cx.theme().muted_foreground).child(label.into()))
-        .child(div().child(value.into()))
+        .child(div().flex_none().text_color(cx.theme().muted_foreground).child(label.into()))
+        // Long values (footprint and model names) end in "…" instead of leaving the panel.
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value.into()))
 }
 
 fn mask_swatch(c: MaskColor) -> Hsla {
@@ -1401,6 +1487,8 @@ impl Viewer {
             for i in order {
                 let fp = &b.footprints[i];
                 let sel = self.selected == Some(i);
+                let hidden = self.hidden.get(i).copied().unwrap_or(false);
+                let alpha = self.alpha.get(i).copied().unwrap_or(1.0);
                 list = list.child(
                     h_flex()
                         .id(("fp", i))
@@ -1412,9 +1500,23 @@ impl Viewer {
                         .cursor_pointer()
                         .when(sel, |d| d.bg(theme.list_active))
                         .hover(|d| d.bg(theme.list_hover))
+                        .when(hidden, |d| d.opacity(0.45))
                         .child(div().w(px(52.0)).font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
                         .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
                         .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(t!("tag-bottom"))))
+                        .when(!hidden && alpha < 0.995, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{:.0}%", alpha * 100.0))))
+                        .child(
+                            Button::new(("eye", i))
+                                .icon(if hidden { Lucide::EyeOff } else { Lucide::Eye })
+                                .xsmall()
+                                .ghost()
+                                .tooltip(t!("comp-eye-tip"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_hidden(i);
+                                    cx.notify();
+                                })),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected = if this.selected == Some(i) { None } else { Some(i) };
                             cx.notify();
@@ -1460,6 +1562,32 @@ impl Viewer {
                 .overflow_y_scrollbar()
                 .child(list),
         );
+        // Show, hide or make solid every component at once, above the list.
+        let n_hidden = self.hidden.iter().filter(|h| **h).count();
+        let n_faded = self.alpha.iter().zip(&self.hidden).filter(|(a, h)| !**h && **a < 0.995).count();
+        let components = v_flex()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(Button::new("show-all").icon(Lucide::Eye).label(t!("comp-show-all")).xsmall().outline().disabled(n_hidden == 0).on_click(cx.listener(|this, _, _, cx| {
+                        this.set_all_hidden(false);
+                        cx.notify();
+                    })))
+                    .child(Button::new("hide-all").icon(Lucide::EyeOff).label(t!("comp-hide-all")).xsmall().outline().disabled(n_hidden == self.hidden.len()).on_click(cx.listener(|this, _, _, cx| {
+                        this.set_all_hidden(true);
+                        cx.notify();
+                    })))
+                    .child(Button::new("all-solid").label(t!("comp-all-solid")).xsmall().outline().disabled(n_faded == 0 && n_hidden == 0).on_click(cx.listener(|this, _, _, cx| {
+                        this.all_solid();
+                        cx.notify();
+                    }))),
+            )
+            .when(n_hidden + n_faded > 0, |el| {
+                el.child(div().text_xs().text_color(theme.muted_foreground).child(t!("comp-status", hidden = n_hidden, faded = n_faded)))
+            })
+            .child(list);
 
         // Measurements: mode switches, the list with steps along each axis, delete buttons.
         let mut mlist = v_flex().gap_1();
@@ -1528,7 +1656,7 @@ impl Viewer {
             .item(|it| it.open(open[1]).accessibility_label(t!("sec-mask")).title(title(Icon::new(IconName::Palette), t!("sec-mask"))).child(colors))
             .item(|it| it.open(open[2]).accessibility_label(t!("sec-board")).title(title(Icon::new(IconName::Info), t!("sec-board"))).child(info))
             .item(|it| it.open(open[3]).accessibility_label(t!("view-measures-header")).title(title(Icon::from(Lucide::Ruler), t!("sec-measures", n = n_measures))).child(measures))
-            .item(|it| it.open(open[4]).accessibility_label(t!("info-components")).title(title(Icon::new(IconName::Cpu), t!("sec-components", n = count))).child(list))
+            .item(|it| it.open(open[4]).accessibility_label(t!("info-components")).title(title(Icon::new(IconName::Cpu), t!("sec-components", n = count))).child(components))
             .on_toggle_click(move |indices, _, cx| {
                 let _ = view.update(cx, |v, cx| {
                     v.open_sections = [0, 1, 2, 3, 4].map(|i| indices.contains(&i));
@@ -1600,7 +1728,33 @@ impl Viewer {
                 .child(info_row(t!("sel-rotation"), format!("{:.1}°", fp.angle), cx))
                 .child(info_row(t!("sel-pads"), fp.pads.len().to_string(), cx))
                 .child(info_row(t!("sel-mounting"), if fp.through_hole { t!("mount-tht") } else { t!("mount-smd") }, cx))
-                .child(info_row(t!("sel-model"), model, cx)),
+                .child(info_row(t!("sel-model"), model, cx))
+                .child(div().h(px(1.0)).my_1().bg(theme.border))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(Switch::new("sel-visible").label(t!("sel-visible")).checked(!self.hidden.get(i).copied().unwrap_or(false)).small().on_click(cx.listener(move |this, v: &bool, _, cx| {
+                            if this.hidden.get(i).copied().unwrap_or(false) == *v {
+                                this.toggle_hidden(i);
+                            }
+                            cx.notify();
+                        })))
+                        .child(Button::new("sel-isolate").icon(Lucide::Focus).label(t!("sel-isolate")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
+                            this.isolate(i);
+                            cx.notify();
+                        }))),
+                )
+                .when_some(self.opacity_slider.clone(), |el, s| {
+                    let pct = self.alpha.get(i).copied().unwrap_or(1.0) * 100.0;
+                    el.child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(t!("sel-opacity")))
+                            .child(div().flex_1().child(Slider::new(&s).accessibility_label(t!("sel-opacity"))))
+                            .child(div().w(px(40.0)).text_sm().text_right().child(format!("{pct:.0}%"))),
+                    )
+                }),
         )
     }
 }
@@ -1639,6 +1793,33 @@ impl Render for Viewer {
             }
         }
 
+        // The opacity slider of the selected component: made once, then kept in step.
+        if self.opacity_slider.is_none() {
+            let s = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(100.0));
+            cx.subscribe(&s, |this, _, ev: &SliderEvent, cx| {
+                let (SliderEvent::Change(v) | SliderEvent::Release(v)) = ev;
+                if let Some(i) = this.selected {
+                    let a = (v.start() / 100.0).clamp(0.0, 1.0);
+                    if this.alpha.get(i).map(|&old| (old - a).abs() > 1e-4).unwrap_or(false) {
+                        this.alpha[i] = a;
+                        this.hidden[i] = false;
+                        this.update_opacity();
+                        this.quick_preview(cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+            self.opacity_slider = Some(s);
+        }
+        if self.slider_for != self.selected {
+            self.slider_for = self.selected;
+            if let (Some(s), Some(i)) = (self.opacity_slider.clone(), self.selected) {
+                let a = self.alpha.get(i).copied().unwrap_or(1.0) * 100.0;
+                s.update(cx, |s, cx| s.set_value(a, window, cx));
+            }
+        }
+
         // Follow the system colours while the theme is "Come il sistema".
         if self.theme_choice == ThemeChoice::System && appearance_is_dark(window) != cx.theme().is_dark() {
             apply_theme(ThemeChoice::System, window, cx);
@@ -1655,6 +1836,8 @@ impl Render for Viewer {
         let theme = cx.theme().clone();
         let scene = self.scene.clone();
         let cam = self.cam;
+        let vis = self.vis_ver;
+        let opacity = self.opacity.clone();
         let state = self.view.clone();
         let highlight = self.selected.map(|i| i as u32 + 1);
         let dark = self.bg_dark(cx);
@@ -1673,7 +1856,7 @@ impl Render for Viewer {
                 let scale = window.scale_factor();
                 let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
                 let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
-                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style };
+                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis };
                 let mut st = state.borrow_mut();
                 st.bounds = Some(bounds);
                 st.scale = scale;
@@ -1683,6 +1866,7 @@ impl Render for Viewer {
                     let mut opts = screen_options(style, dark, ss, scale);
                     opts.highlight = highlight;
                     opts.axes = axes;
+                    opts.opacity = Some(opacity.clone());
                     let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
                     st.base = std::mem::take(&mut frame.bgra);
                     st.frame = Some(frame);
@@ -1859,6 +2043,7 @@ fn export(argv: &[String]) -> bool {
     apply_view_args(&mut v, argv);
     let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, 3, 1.0);
     opts.axes = true;
+    opts.opacity = Some(v.opacity.clone());
     let mut frame = render::render(&v.scene, &[], &v.cam, 1600, 1000, &opts);
     let marks = OverlayData { measures: arg_measures(argv), ..Default::default() };
     marks.draw(&mut frame.bgra, 1600, 1000, &v.cam, 1.0);
@@ -1883,6 +2068,7 @@ fn export_sheet_cli(argv: &[String]) -> bool {
     let job = sheet::SheetJob {
         scene: v.scene.clone(),
         details: Vec::new(),
+        opacity: Some(v.opacity.clone()),
         cam: v.cam,
         layout,
         style: arg_style(argv).unwrap_or(RenderStyle::HiddenLine),
@@ -1929,7 +2115,33 @@ fn arg_measures(argv: &[String]) -> Vec<Measure> {
 }
 
 /// `--view`, `--zoom` and `--camera` for the commands without a window.
+/// `--hide R1,C3` and `--opacity U1=0.3,J2=0.5`: component visibility for pictures made from the command line.
+fn apply_component_args(v: &mut Viewer, argv: &[String]) {
+    let Some(b) = v.board.clone() else { return };
+    let find = |r: &str| b.footprints.iter().position(|f| f.reference.eq_ignore_ascii_case(r.trim()));
+    for (i, a) in argv.iter().enumerate() {
+        let Some(list) = argv.get(i + 1) else { continue };
+        if a == "--hide" {
+            for r in list.split(',') {
+                if let Some(k) = find(r) {
+                    v.hidden[k] = true;
+                }
+            }
+        } else if a == "--opacity" {
+            for item in list.split(',') {
+                if let Some((r, val)) = item.split_once('=') {
+                    if let (Some(k), Ok(x)) = (find(r), val.trim().parse::<f32>()) {
+                        v.alpha[k] = x.clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+    }
+    v.update_opacity();
+}
+
 fn apply_view_args(v: &mut Viewer, argv: &[String]) {
+    apply_component_args(v, argv);
     let get = |name: &str| argv.iter().position(|a| a == name).and_then(|i| argv.get(i + 1));
     if let Some(name) = get("--view") {
         let name = name.to_ascii_lowercase();
@@ -1970,6 +2182,7 @@ fn main() {
     let cli_measures = arg_measures(&argv);
     let measure_mode = argv.iter().any(|a| a == "--measure-mode");
     let ortho = argv.iter().any(|a| a == "--ortho");
+    let argv_all = argv.clone();
     let mut shot: Option<PathBuf> = None;
     let mut file: Option<PathBuf> = None;
     let mut view: Option<Preset> = None;
@@ -2003,7 +2216,7 @@ fn main() {
             shot = args.next().map(PathBuf::from);
         } else if let Some(v) = a.strip_prefix("--screenshot=") {
             shot = Some(PathBuf::from(v));
-        } else if a == "--style" || a == "--measure" || a == "--lang" {
+        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" {
             args.next();
         } else if a == "--measure-mode" || a == "--ortho" {
         } else {
@@ -2065,6 +2278,7 @@ fn main() {
                 v.cam.perspective = false;
             }
             v.overlay_ver += 1;
+            apply_component_args(&mut v, &argv_all);
             v
             })
         })
@@ -2073,7 +2287,7 @@ fn main() {
 }
 
 // The standard component icons, plus the few extra ones used by measuring and drawing sheets.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus]);
 
 struct AppAssets;
 

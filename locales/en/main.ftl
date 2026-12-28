@@ -197,3 +197,14 @@ cart-scale = Scale
 cart-units = Units
 cart-format = Format
 cart-sheet = Sheet
+
+## Components: visibility and opacity
+
+comp-eye-tip = Show or hide this component
+comp-show-all = Show all
+comp-hide-all = Hide all
+comp-all-solid = All solid
+comp-status = { $hidden } hidden · { $faded } see-through
+sel-visible = Visible
+sel-opacity = Opacity
+sel-isolate = Show only this

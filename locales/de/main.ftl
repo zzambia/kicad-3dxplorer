@@ -195,3 +195,14 @@ cart-scale = Maßstab
 cart-units = Einheit
 cart-format = Format
 cart-sheet = Blatt
+
+## Bauteile: Sichtbarkeit und Deckkraft
+
+comp-eye-tip = Dieses Bauteil ein- oder ausblenden
+comp-show-all = Alle einblenden
+comp-hide-all = Alle ausblenden
+comp-all-solid = Alle deckend
+comp-status = { $hidden } ausgeblendet · { $faded } durchscheinend
+sel-visible = Sichtbar
+sel-opacity = Deckkraft
+sel-isolate = Nur dieses zeigen

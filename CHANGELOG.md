@@ -25,6 +25,23 @@ Le modifiche non ancora assegnate a una versione vanno sotto "Non rilasciato".
 
 ## Non rilasciato
 
+## 0.3.0 — 28/12/2026
+
+### Aggiunto
+- Ogni componente si può mostrare o nascondere (occhio nella lista dei
+  componenti e interruttore "Visibile" nella scheda del componente).
+- Opacità variabile per componente (cursore da 0 a 100%): il componente
+  diventa trasparente e lascia vedere cosa c'è dietro; negli stili a linee
+  ne mostra anche gli spigoli interni.
+- Pulsanti "Mostra tutti", "Nascondi tutti", "Tutti opachi" e "Mostra solo
+  questo"; conteggio dei componenti nascosti e trasparenti.
+- Visibilità e opacità valgono anche per le immagini salvate, la tavola A4 e
+  l'aggancio delle misure. Opzioni `--hide` e `--opacity` per le prove.
+
+### Corretto
+- Nomi lunghi di impronta e modello 3D non escono più dal riquadro del
+  componente selezionato.
+
 ## 0.2.0 — 28/12/2026
 
 ### Aggiunto

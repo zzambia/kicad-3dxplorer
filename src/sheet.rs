@@ -41,6 +41,8 @@ pub struct SheetInfo {
 pub struct SheetJob {
     pub scene: Arc<Scene>,
     pub details: Vec<Option<Arc<Detail>>>,
+    /// Opacity of each component (0 = hidden), as on screen.
+    pub opacity: Option<Arc<Vec<f32>>>,
     pub cam: Camera,
     pub layout: SheetLayout,
     pub style: RenderStyle,
@@ -123,7 +125,8 @@ fn opts(style: RenderStyle, highlight: Option<u32>) -> RenderOptions {
 fn place_view(sheet: &mut [u8], sw: usize, job: &SheetJob, cam: &Camera, rect: (f32, f32, f32, f32), measures: bool) -> (usize, usize, f32, f32) {
     let (x, y, w, h) = rect;
     let (pw, ph) = (mm(w).round().max(8.0) as usize, mm(h).round().max(8.0) as usize);
-    let o = opts(job.style, job.highlight);
+    let mut o = opts(job.style, job.highlight);
+    o.opacity = job.opacity.clone();
     let mut frame = render::render(&job.scene, &job.details, cam, pw, ph, &o);
     if measures {
         let mut c = Canvas::new(&mut frame.bgra, pw, ph);
