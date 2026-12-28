@@ -25,6 +25,24 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.5.1 — 2026-12-28
+
+### Fixed
+- VRML models that list a shape's faces before its points, or its colour
+  after its geometry (as KiCad StepUp exports do), were built from the wrong
+  points and showed black spikes; they now load correctly.
+- Curved STEP faces (cylinders, cones, tori, spheres) were cut into long thin
+  slivers that wound around the part and cut through it, giving streaks and
+  swirls on capacitor cans. They are now cut on a grid that follows the
+  surface, with less than half as many triangles.
+- STEP surfaces of revolution (rounded edges of capacitors and similar) are
+  now read instead of being guessed as flat.
+
+### Changed
+- Smooth shading: curved surfaces are lit from a normal at each corner
+  (averaged over neighbouring faces that meet at less than 32°), on both the
+  processor and the graphics card, so round parts no longer show every facet.
+
 ## 0.5.0 — 2026-12-28
 
 ### Added

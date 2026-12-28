@@ -68,11 +68,39 @@ pub fn load(path: &Path) -> Option<Mesh> {
     let mut points: Vec<V3> = Vec::new();
     let mut tris = Vec::new();
     let mut pending_def: Option<String> = None;
+    // Inside a Shape, its faces wait for the end of the Shape: the points
+    // (`coord`) and the colour (`appearance`) may come after `coordIndex`,
+    // as in the models exported by KiCad StepUp.
+    let mut depth = 0usize;
+    let mut shape: Option<usize> = None;
+    let mut faces: Vec<Vec<usize>> = Vec::new();
     let mut i = 0;
     let num = |s: &str| s.parse::<f32>().ok();
     while i < toks.len() {
         let t = toks[i];
         match t {
+            "Shape" if toks.get(i + 1) == Some(&"{") => {
+                if shape.is_some() {
+                    for f in faces.drain(..) {
+                        emit(&f, &points, color, &mut tris);
+                    }
+                }
+                points.clear();
+                shape = Some(depth);
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            "{" => depth += 1,
+            "}" => {
+                depth = depth.saturating_sub(1);
+                if shape == Some(depth) {
+                    for f in faces.drain(..) {
+                        emit(&f, &points, color, &mut tris);
+                    }
+                    shape = None;
+                }
+            }
             "DEF" => {
                 // `DEF name Material {...}` names a material; other DEFs are ignored.
                 pending_def = toks.get(i + 1).map(|s| s.to_string());
@@ -143,24 +171,34 @@ pub fn load(path: &Path) -> Option<Mesh> {
             "coordIndex" if toks.get(i + 1) == Some(&"[") => {
                 let mut j = i + 2;
                 let mut face: Vec<usize> = Vec::new();
+                let mut found = Vec::new();
                 while j < toks.len() && toks[j] != "]" {
                     if let Ok(v) = toks[j].parse::<i64>() {
                         if v < 0 {
-                            emit(&face, &points, color, &mut tris);
-                            face.clear();
+                            found.push(std::mem::take(&mut face));
                         } else {
                             face.push(v as usize);
                         }
                     }
                     j += 1;
                 }
-                emit(&face, &points, color, &mut tris);
+                found.push(face);
+                if shape.is_some() {
+                    faces.extend(found);
+                } else {
+                    for f in found {
+                        emit(&f, &points, color, &mut tris);
+                    }
+                }
                 i = j + 1;
                 continue;
             }
             _ => {}
         }
         i += 1;
+    }
+    for f in faces.drain(..) {
+        emit(&f, &points, color, &mut tris);
     }
     (!tris.is_empty()).then_some(Mesh { tris, unit: 2.54 })
 }

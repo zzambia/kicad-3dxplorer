@@ -30,7 +30,8 @@ export pictures or an A4 drawing sheet with a title block.
   used, the program switches to the processor by itself. Pictures are drawn
   in the background, so the interface never waits for them. The view is
   supersampled when still, uses multi-level textures, and gets sharper
-  patches when you zoom in, so silkscreen text stays readable.
+  patches when you zoom in, so silkscreen text stays readable. Round parts
+  are shaded smoothly.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline.
 - **Views**: 3D, top, bottom, front, back, left and right presets; perspective
@@ -141,6 +142,7 @@ on Windows.
 | `src/scene.rs` | Building the 3D scene from the board and its models |
 | `src/step.rs`, `src/vrml.rs` | STEP and VRML 3D model readers, model path resolution |
 | `src/render.rs` | Multi-threaded software renderer (z-buffer, supersampling, transparency) |
+| `src/smooth.rs` | Corner normals for smooth shading of curved surfaces |
 | `src/cluster.rs` | Groups of triangles with bounding boxes for culling, and simplified copies |
 | `src/gpu.rs`, `src/gpu.hlsl` | Direct3D 11 renderer and its shaders (Windows) |
 | `src/edges.rs` | Edges for the line drawing styles |

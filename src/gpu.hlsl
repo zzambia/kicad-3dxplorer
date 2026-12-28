@@ -26,7 +26,7 @@ static const float SOLID = 0.995;
 static const float HIDDEN = 0.005;
 static const uint NONE = 0xffffffff;
 
-struct VertP { float3 pos; float2 uv; };
+struct VertP { float3 pos; float2 uv; float3 n; };
 struct TriInfo { float3 normal; uint color; uint obj; uint flags; float shine; float pad; };
 struct EdgeInfo { float3 a; uint obj; float3 b; uint hard; float3 n1; float p1; float3 n2; float p2; };
 
@@ -81,12 +81,12 @@ float3 unpack_rgb(uint c) {
 
 struct SurfOut {
     float4 pos : SV_Position;
-    float3 rgb : COLOR0;            // lit colour (flat faces)
+    float3 rgb : COLOR0;            // lit colour (untextured faces)
     float2 uv : TEXCOORD0;
     noperspective float k : TEXCOORD1;
     nointerpolation uint obj : TEXCOORD2;
     nointerpolation uint tex : TEXCOORD3;   // texture + 1, 0 = none
-    nointerpolation float3 lit : TEXCOORD4; // shade, spec, paper
+    float3 lit : TEXCOORD4;         // shade, spec, paper
     nointerpolation float alpha : TEXCOORD5;
 };
 
@@ -117,8 +117,10 @@ SurfOut vs_surface(uint vid : SV_VertexID) {
         return o;
     }
     float3 view = -fwd_persp.xyz;
-    float3 n = t.normal;
-    if (dot(n, view) < 0) n = -n;
+    // The corner normal (smooth shading), turned to the side of the face
+    // that looks at the viewer.
+    float3 n = dot(p.n, p.n) > 0.25 ? p.n : t.normal;
+    if (dot(t.normal, view) < 0) n = -n;
     float shade = 0.30 + 0.62 * max(dot(n, key_cx.xyz), 0) + 0.22 * max(dot(n, fill_cy.xyz), 0) + 0.10 * max(dot(n, view), 0);
     float spec = 0;
     if (t.shine > 0) {

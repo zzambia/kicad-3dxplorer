@@ -452,7 +452,11 @@ pub fn build(
     let radius = ((w * w + h * h + d * d).sqrt() / 2.0).max(5.0);
     let triangles = tris.len();
     (
-        Scene { normals: tris.iter().map(crate::render::tri_normal).collect(), tris, textures: vec![top, bottom], center, radius, edges: Default::default(), clusters: Default::default() },
+        {
+            let normals: Vec<V3> = tris.iter().map(crate::render::tri_normal).collect();
+            let corners = crate::smooth::corner_normals(&tris, &normals);
+            Scene { normals, corners, tris, textures: vec![top, bottom], center, radius, edges: Default::default(), clusters: Default::default() }
+        },
         BuildInfo { status, models_loaded: loaded, triangles },
     )
 }

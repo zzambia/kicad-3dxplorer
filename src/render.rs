@@ -1,4 +1,4 @@
-//! A small multi-threaded software rasterizer: z-buffer, flat lighting,
+//! A small multi-threaded software rasterizer: z-buffer, smooth lighting,
 //! textured board faces and an object-id buffer for picking.
 
 use crate::texture::{Detail, Texture};
@@ -88,6 +88,9 @@ pub struct Scene {
     pub tris: Vec<Tri>,
     /// One normal per triangle, computed once when the scene is built.
     pub normals: Vec<V3>,
+    /// A normal for each triangle corner, for smooth shading of curved
+    /// surfaces (see `smooth.rs`). Empty: every face is shaded flat.
+    pub corners: Vec<[V3; 3]>,
     pub textures: Vec<Arc<Texture>>,
     pub center: V3,
     pub radius: f32,
@@ -104,7 +107,7 @@ impl Scene {
     }
 
     pub fn clusters(&self) -> Arc<crate::cluster::Clusters> {
-        self.clusters.get_or_init(|| Arc::new(crate::cluster::build(&self.tris))).clone()
+        self.clusters.get_or_init(|| Arc::new(crate::cluster::build(&self.tris, &self.corners))).clone()
     }
 }
 
@@ -301,9 +304,13 @@ struct STri {
     k: [f32; 3],
     iw: [f32; 3],
     uv: [[f32; 2]; 3],
-    rgb: [f32; 3],
-    spec: f32,
-    shade: f32,
+    /// Surface colour before lighting.
+    base: [f32; 3],
+    /// Lighting at each corner: brightness and highlight.
+    shade: [f32; 3],
+    spec: [f32; 3],
+    /// The corners are lit differently (a curved surface).
+    smooth: bool,
     tex: i8,
     obj: u32,
     bbox: [i32; 4],
@@ -392,16 +399,19 @@ impl Setup {
 
     /// Project one triangle (with near-plane clipping) and push the visible pieces.
     #[inline]
-    fn push(&self, t: &Tri, n: V3, out: &mut Vec<STri>) {
+    fn push(&self, t: &Tri, n: V3, corners: Option<&[V3; 3]>, out: &mut Vec<STri>) {
         let alpha = self.alpha_of(t.obj);
         if alpha <= HIDDEN {
             return;
         }
         let b = &self.b;
-        let mut vs = [(v3(0.0, 0.0, 0.0), [0.0f32; 2]); 4];
+        let (base, lit) = self.light(t, n, corners);
+        let smooth = lit[0] != lit[1] || lit[0] != lit[2];
+        // Each vertex: view position, texture position, and (brightness, highlight).
+        let mut vs = [(v3(0.0, 0.0, 0.0), [0.0f32; 2], [0.0f32; 2]); 4];
         for i in 0..3 {
             let d = t.p[i] - b.eye;
-            vs[i] = (v3(d.dot(b.right), d.dot(b.up), d.dot(b.fwd)), t.uv[i]);
+            vs[i] = (v3(d.dot(b.right), d.dot(b.up), d.dot(b.fwd)), t.uv[i], lit[i]);
         }
         let mut count = 3;
         if self.perspective {
@@ -410,19 +420,20 @@ impl Setup {
                 return;
             }
             if behind > 0 {
-                let mut clipped = [(v3(0.0, 0.0, 0.0), [0.0f32; 2]); 4];
+                let mut clipped = [(v3(0.0, 0.0, 0.0), [0.0f32; 2], [0.0f32; 2]); 4];
                 let mut m = 0;
+                let mix = |a: [f32; 2], c: [f32; 2], s: f32| [a[0] + (c[0] - a[0]) * s, a[1] + (c[1] - a[1]) * s];
                 for i in 0..3 {
-                    let (a, ua) = vs[i];
-                    let (c, uc) = vs[(i + 1) % 3];
+                    let (a, ua, la) = vs[i];
+                    let (c, uc, lc) = vs[(i + 1) % 3];
                     let (ina, inc) = (a.z >= self.near, c.z >= self.near);
                     if ina && m < 4 {
-                        clipped[m] = (a, ua);
+                        clipped[m] = (a, ua, la);
                         m += 1;
                     }
                     if ina != inc && m < 4 {
                         let s = (self.near - a.z) / (c.z - a.z);
-                        clipped[m] = (a + (c - a) * s, [ua[0] + (uc[0] - ua[0]) * s, ua[1] + (uc[1] - ua[1]) * s]);
+                        clipped[m] = (a + (c - a) * s, mix(ua, uc, s), mix(la, lc, s));
                         m += 1;
                     }
                 }
@@ -453,7 +464,6 @@ impl Setup {
                 siw[i] = 1.0;
             }
         }
-        let mut lit: Option<([f32; 3], f32, f32)> = None;
         for j in 1..count - 1 {
             let idx = [0, j, j + 1];
             let x = idx.map(|i| sx[i]);
@@ -466,7 +476,6 @@ impl Setup {
             if minx > maxx || miny > maxy {
                 continue;
             }
-            let (rgb, shade, spec) = *lit.get_or_insert_with(|| self.light(t, n));
             let lod = if t.tex >= 0 {
                 let uv = idx.map(|i| vs[i].1);
                 let uv_area = ((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])).abs()
@@ -482,9 +491,10 @@ impl Setup {
                 k: idx.map(|i| sk[i]),
                 iw: idx.map(|i| siw[i]),
                 uv: idx.map(|i| vs[i].1),
-                rgb,
-                spec,
-                shade,
+                base,
+                shade: idx.map(|i| vs[i].2[0]),
+                spec: idx.map(|i| vs[i].2[1]),
+                smooth,
                 tex: t.tex,
                 obj: t.obj,
                 bbox: [minx, miny, maxx, maxy],
@@ -495,7 +505,9 @@ impl Setup {
         }
     }
 
-    fn light(&self, t: &Tri, n: V3) -> ([f32; 3], f32, f32) {
+    /// Surface colour, and (brightness, highlight) at each corner: from the
+    /// corner normals on curved surfaces, else from the face normal.
+    fn light(&self, t: &Tri, n: V3, corners: Option<&[V3; 3]>) -> ([f32; 3], [[f32; 2]; 3]) {
         if matches!(self.style, RenderStyle::HiddenLine | RenderStyle::Wireframe) {
             // Paper-white surfaces; printing stays as grey lettering.
             let c = if t.shine == DECAL {
@@ -505,25 +517,30 @@ impl Setup {
             } else {
                 [1.0; 3]
             };
-            return (c, 1.0, 0.0);
+            return (c, [[1.0, 0.0]; 3]);
         }
         let b = &self.b;
         // One view direction for the whole picture: the two triangles of a flat
         // face must get exactly the same shade.
         let view = -b.fwd;
-        let n = if n.dot(view) < 0.0 { -n } else { n };
-        let shade = 0.30 + 0.62 * n.dot(self.key).max(0.0) + 0.22 * n.dot(self.fill).max(0.0) + 0.10 * n.dot(view).max(0.0);
-        let spec = if t.shine > 0.0 {
-            let hv = (self.key + view).norm();
-            t.shine * n.dot(hv).max(0.0).powi(28)
-        } else {
-            0.0
+        // The side facing the viewer is lit; corner normals follow their face.
+        let flip = n.dot(view) < 0.0;
+        let hv = (self.key + view).norm();
+        let at = |n: V3| {
+            let n = if flip { -n } else { n };
+            let shade = 0.30 + 0.62 * n.dot(self.key).max(0.0) + 0.22 * n.dot(self.fill).max(0.0) + 0.10 * n.dot(view).max(0.0);
+            let spec = if t.shine > 0.0 { t.shine * n.dot(hv).max(0.0).powi(28) } else { 0.0 };
+            [shade, spec]
+        };
+        let lit = match corners {
+            Some(c) if c[0] != c[1] || c[0] != c[2] || c[0] != n => c.map(at),
+            _ => [at(n); 3],
         };
         let mut c = t.color;
         if self.highlight == Some(t.obj) && t.obj != 0 {
             c = [c[0] * 0.45 + 0.20, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.85];
         }
-        ([c[0] * shade + spec, c[1] * shade + spec, c[2] * shade + spec], shade, spec)
+        (c, lit)
     }
 }
 
@@ -687,13 +704,13 @@ pub fn render_into(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera,
                 if level >= 0 {
                     let (s, e, _) = c.lods[level as usize];
                     for j in s as usize..e as usize {
-                        setup.push(&cl.lod_tris[j], cl.lod_normals[j], out);
+                        setup.push(&cl.lod_tris[j], cl.lod_normals[j], cl.lod_corners.get(j), out);
                     }
                 } else {
                     for &ti in &cl.order[c.start as usize..c.end as usize] {
                         let tri = &scene.tris[ti as usize];
                         let n = scene.normals.get(ti as usize).copied().unwrap_or_else(|| tri_normal(tri));
-                        setup.push(tri, n, out);
+                        setup.push(tri, n, scene.corners.get(ti as usize), out);
                     }
                 }
             }
@@ -1089,7 +1106,9 @@ fn raster_band(
         let detail = if t.tex >= 0 && t.lod < 0.5 { details.get(t.tex as usize).copied().flatten() } else { None };
         let lod = t.lod;
         let paper = t.paper;
-        let flat_px = pack(t.rgb);
+        let lit_px = |shade: f32, spec: f32| pack([t.base[0] * shade + spec, t.base[1] * shade + spec, t.base[2] * shade + spec]);
+        let flat_px = lit_px(t.shade[0], t.spec[0]);
+        let smooth = t.smooth;
         let ys = t.bbox[1].max(y0 as i32);
         let ye = t.bbox[3].min(y1);
         // Slightly inclusive edges close hairline cracks between neighbouring triangles.
@@ -1126,13 +1145,18 @@ fn raster_band(
                     ids[i] = t.obj;
                     continue;
                 }
-                let pxv = if let Some(tex) = tex {
+                // Perspective-correct weights of the three corners.
+                let persp = || {
                     let p0 = cw0 * t.iw[0];
                     let p1 = cw1 * t.iw[1];
                     let p2 = cw2 * t.iw[2];
                     let s = 1.0 / (p0 + p1 + p2);
-                    let u = (p0 * t.uv[0][0] + p1 * t.uv[1][0] + p2 * t.uv[2][0]) * s;
-                    let v = (p0 * t.uv[0][1] + p1 * t.uv[1][1] + p2 * t.uv[2][1]) * s;
+                    (p0 * s, p1 * s, p2 * s)
+                };
+                let pxv = if let Some(tex) = tex {
+                    let (p0, p1, p2) = persp();
+                    let u = p0 * t.uv[0][0] + p1 * t.uv[1][0] + p2 * t.uv[2][0];
+                    let v = p0 * t.uv[0][1] + p1 * t.uv[1][1] + p2 * t.uv[2][1];
                     let c = match detail.and_then(|d| d.sample(u, v, lod)) {
                         Some(c) => c,
                         None => tex.sample(u, v, lod),
@@ -1144,9 +1168,19 @@ fn raster_band(
                             let g = 0.84 + 0.16 * l;
                             pack([g, g, g])
                         }
-                        Some(c) => pack([c[0] * t.shade + t.spec, c[1] * t.shade + t.spec, c[2] * t.shade + t.spec]),
+                        Some(c) => {
+                            let (shade, spec) = if smooth {
+                                (p0 * t.shade[0] + p1 * t.shade[1] + p2 * t.shade[2], p0 * t.spec[0] + p1 * t.spec[1] + p2 * t.spec[2])
+                            } else {
+                                (t.shade[0], t.spec[0])
+                            };
+                            pack([c[0] * shade + spec, c[1] * shade + spec, c[2] * shade + spec])
+                        }
                         None => continue,
                     }
+                } else if smooth {
+                    let (p0, p1, p2) = persp();
+                    lit_px(p0 * t.shade[0] + p1 * t.shade[1] + p2 * t.shade[2], p0 * t.spec[0] + p1 * t.spec[1] + p2 * t.spec[2])
                 } else {
                     flat_px
                 };

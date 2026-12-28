@@ -32,6 +32,9 @@ pub struct Clusters {
     pub order: Vec<u32>,
     pub lod_tris: Vec<Tri>,
     pub lod_normals: Vec<V3>,
+    /// Corner normals of the simplified triangles (from the triangles they
+    /// came from), so simplified copies shade like the full ones.
+    pub lod_corners: Vec<[V3; 3]>,
 }
 
 fn bounds(tris: &[Tri], idx: &[u32]) -> (V3, V3) {
@@ -79,7 +82,7 @@ fn split(tris: &[Tri], idx: &mut [u32], out: &mut Vec<(usize, usize)>, base: usi
 
 /// One simplified copy of a group: vertices merged on a grid of `cell`,
 /// triangles that collapse are dropped.
-fn simplify(tris: &[Tri], idx: &[u32], lo: V3, cell: f32) -> Vec<Tri> {
+fn simplify(tris: &[Tri], corners: &[[V3; 3]], idx: &[u32], lo: V3, cell: f32) -> Vec<(Tri, [V3; 3])> {
     let key = |p: V3| (((p.x - lo.x) / cell).floor() as i32, ((p.y - lo.y) / cell).floor() as i32, ((p.z - lo.z) / cell).floor() as i32);
     let mut sums: HashMap<(i32, i32, i32), (V3, f32)> = HashMap::new();
     for &i in idx {
@@ -109,12 +112,18 @@ fn simplify(tris: &[Tri], idx: &[u32], lo: V3, cell: f32) -> Vec<Tri> {
         if (p[1] - p[0]).cross(p[2] - p[0]).len() < 1e-12 {
             continue;
         }
-        out.push(Tri { p, ..t.clone() });
+        let simple = Tri { p, ..t.clone() };
+        let mut n = corners.get(i as usize).copied().unwrap_or_else(|| [tri_normal(t); 3]);
+        // Keep the corner normals on the same side as the moved face.
+        if tri_normal(&simple).dot(n[0] + n[1] + n[2]) < 0.0 {
+            n = n.map(|v| -v);
+        }
+        out.push((simple, n));
     }
     out
 }
 
-pub fn build(tris: &[Tri]) -> Clusters {
+pub fn build(tris: &[Tri], corners: &[[V3; 3]]) -> Clusters {
     // Runs of consecutive triangles of the same object and kind.
     let kind = |t: &Tri| (t.obj, t.tex, t.shine == DECAL);
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -145,7 +154,7 @@ pub fn build(tris: &[Tri]) -> Clusters {
         ranges.extend(groups.into_iter().map(|(a, b)| (base + a, base + b)));
     }
     // Bounds and simplified copies, in parallel.
-    let built: Vec<(V3, V3, Vec<(Vec<Tri>, f32)>)> = ranges
+    let built: Vec<(V3, V3, Vec<(Vec<(Tri, [V3; 3])>, f32)>)> = ranges
         .par_iter()
         .map(|&(a, b)| {
             let idx = &order[a..b];
@@ -162,7 +171,7 @@ pub fn build(tris: &[Tri]) -> Clusters {
                     if cell <= 1e-6 {
                         continue;
                     }
-                    let simple = simplify(tris, idx, lo, cell);
+                    let simple = simplify(tris, corners, idx, lo, cell);
                     // Only worth keeping when it really is lighter.
                     if simple.is_empty() || simple.len() * 10 > last * 7 {
                         continue;
@@ -180,8 +189,9 @@ pub fn build(tris: &[Tri]) -> Clusters {
         let mut levels = Vec::new();
         for (simple, cell) in lods {
             let s = out.lod_tris.len() as u32;
-            out.lod_normals.extend(simple.iter().map(tri_normal));
-            out.lod_tris.extend(simple);
+            out.lod_normals.extend(simple.iter().map(|(t, _)| tri_normal(t)));
+            out.lod_corners.extend(simple.iter().map(|(_, n)| *n));
+            out.lod_tris.extend(simple.into_iter().map(|(t, _)| t));
             levels.push((s, out.lod_tris.len() as u32, cell));
         }
         out.list.push(Cluster { obj, start: a as u32, end: b as u32, min: lo, max: hi, lods: levels });

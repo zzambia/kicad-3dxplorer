@@ -1,6 +1,6 @@
 //! A compact STEP (ISO 10303-21, AP203/AP214) reader for KiCad component
 //! models: it reads the B-rep faces (planes, cylinders, cones, spheres, tori,
-//! B-spline patches), their edge loops (lines, circles, ellipses, B-splines)
+//! surfaces of revolution, B-spline patches), their edge loops (lines, circles, ellipses, B-splines)
 //! and per-face colours, and turns them into coloured triangles in millimetres.
 
 use crate::render::{v3, V3};
@@ -583,9 +583,18 @@ fn dedup(mut p: Vec<P2>) -> Vec<P2> {
 }
 
 pub fn triangulate(outer: Vec<P2>, holes: Vec<Vec<P2>>) -> Vec<[P2; 3]> {
+    match bridge(outer, holes) {
+        Some(poly) => ear_clip(&poly),
+        None => Vec::new(),
+    }
+}
+
+/// One counter-clockwise polygon: the outline with its holes joined in
+/// through narrow cuts.
+fn bridge(outer: Vec<P2>, holes: Vec<Vec<P2>>) -> Option<Vec<P2>> {
     let mut poly = dedup(outer);
     if poly.len() < 3 {
-        return Vec::new();
+        return None;
     }
     if area2(&poly) < 0.0 {
         poly.reverse();
@@ -636,7 +645,77 @@ pub fn triangulate(outer: Vec<P2>, holes: Vec<Vec<P2>>) -> Vec<[P2; 3]> {
         merged.extend_from_slice(&poly[vi..]);
         poly = merged;
     }
-    ear_clip(&poly)
+    Some(poly)
+}
+
+/// The part of a polygon on one side of the line `p[axis] = c`
+/// (Sutherland–Hodgman): `keep_above` keeps the side with larger values.
+fn clip_half(poly: &[P2], axis: usize, c: f64, keep_above: bool) -> Vec<P2> {
+    let inside = |p: &P2| if keep_above { p[axis] >= c } else { p[axis] <= c };
+    let mut out = Vec::with_capacity(poly.len() + 4);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let (ia, ib) = (inside(&a), inside(&b));
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            // Always measured from the lower end, so both neighbouring cells
+            // get exactly the same point.
+            let (lo, hi) = if a[axis] < b[axis] { (a, b) } else { (b, a) };
+            let t = (c - lo[axis]) / (hi[axis] - lo[axis]);
+            let mut q = [lo[0] + (hi[0] - lo[0]) * t, lo[1] + (hi[1] - lo[1]) * t];
+            q[axis] = c;
+            out.push(q);
+        }
+    }
+    out
+}
+
+/// Triangles covering a polygon (with holes) cut into a grid of cells of
+/// `cell` size, so no triangle is larger than a cell: on a curved surface
+/// they then follow it closely, without long slivers.
+fn triangulate_grid(outer: Vec<P2>, holes: Vec<Vec<P2>>, cell: [f64; 2]) -> Vec<[P2; 3]> {
+    let Some(poly) = bridge(outer, holes) else { return Vec::new() };
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in &poly {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    let count = |a: usize| if cell[a] < f64::MAX { ((hi[a] - lo[a]) / cell[a]).ceil().clamp(1.0, 96.0) as usize } else { 1 };
+    let (nx, ny) = (count(0), count(1));
+    if nx * ny == 1 {
+        return ear_clip(&poly);
+    }
+    let edge = |a: usize, n: usize, i: usize| if i == 0 { lo[a] } else if i == n { hi[a] } else { lo[a] + (hi[a] - lo[a]) * i as f64 / n as f64 };
+    let mut out = Vec::new();
+    for i in 0..nx {
+        let mut col = poly.clone();
+        if i > 0 {
+            col = clip_half(&col, 0, edge(0, nx, i), true);
+        }
+        if i + 1 < nx {
+            col = clip_half(&col, 0, edge(0, nx, i + 1), false);
+        }
+        if col.len() < 3 {
+            continue;
+        }
+        for j in 0..ny {
+            let mut piece = col.clone();
+            if j > 0 {
+                piece = clip_half(&piece, 1, edge(1, ny, j), true);
+            }
+            if j + 1 < ny {
+                piece = clip_half(&piece, 1, edge(1, ny, j + 1), false);
+            }
+            let piece = dedup(piece);
+            if piece.len() < 3 || area2(&piece).abs() < 1e-14 {
+                continue;
+            }
+            out.extend(ear_clip(&piece));
+        }
+    }
+    out
 }
 
 fn ear_clip(p: &[P2]) -> Vec<[P2; 3]> {
@@ -703,19 +782,64 @@ fn ear_clip(p: &[P2]) -> Vec<[P2; 3]> {
 // ---------------------------------------------------------------------------
 // Surfaces.
 
-#[derive(Clone, Copy)]
+/// A curve turned around an axis, as a polyline in (distance from the axis,
+/// height along it), with the length along it at each point.
+#[derive(Clone)]
+struct Profile {
+    pts: Vec<[f64; 3]>,
+    /// The curve closes on itself: v is then an angle (0..2π over its length).
+    closed: bool,
+}
+
+impl Profile {
+    fn len(&self) -> f64 {
+        self.pts.last().map(|p| p[2]).unwrap_or(0.0).max(1e-9)
+    }
+    /// Position along the curve (v) nearest to a point (r, h).
+    fn locate(&self, r: f64, h: f64) -> f64 {
+        let mut best = (f64::MAX, 0.0);
+        for w in self.pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let (dr, dh) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dr * dr + dh * dh;
+            let t = if l2 > 1e-18 { (((r - a[0]) * dr + (h - a[1]) * dh) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (er, eh) = (a[0] + dr * t - r, a[1] + dh * t - h);
+            let d = er * er + eh * eh;
+            if d < best.0 {
+                best = (d, a[2] + (b[2] - a[2]) * t);
+            }
+        }
+        if self.closed {
+            best.1 / self.len() * TAU
+        } else {
+            best.1
+        }
+    }
+    /// The point (r, h) at position v.
+    fn at(&self, v: f64) -> (f64, f64) {
+        let s = if self.closed { v.rem_euclid(TAU) / TAU * self.len() } else { v };
+        let i = self.pts.partition_point(|p| p[2] < s).clamp(1, self.pts.len().max(2) - 1);
+        let (a, b) = (self.pts[i - 1], self.pts[i]);
+        let t = if b[2] - a[2] > 1e-18 { ((s - a[2]) / (b[2] - a[2])).clamp(0.0, 1.0) } else { 0.0 };
+        (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    }
+}
+
+#[derive(Clone)]
 enum Surf {
     Plane(Frame),
     Cyl(Frame, f64),
     Cone(Frame, f64, f64),
     Sphere(Frame, f64),
     Torus(Frame, f64, f64),
+    /// SURFACE_OF_REVOLUTION: the frame's z is the axis.
+    Revolve(Frame, Profile),
 }
 
 impl Surf {
     fn frame(&self) -> &Frame {
         match self {
-            Surf::Plane(f) | Surf::Cyl(f, _) | Surf::Cone(f, _, _) | Surf::Sphere(f, _) | Surf::Torus(f, _, _) => f,
+            Surf::Plane(f) | Surf::Cyl(f, _) | Surf::Cone(f, _, _) | Surf::Sphere(f, _) | Surf::Torus(f, _, _) | Surf::Revolve(f, _) => f,
         }
     }
     fn periodic(&self) -> (bool, bool) {
@@ -723,13 +847,14 @@ impl Surf {
             Surf::Plane(_) => (false, false),
             Surf::Cyl(..) | Surf::Cone(..) | Surf::Sphere(..) => (true, false),
             Surf::Torus(..) => (true, true),
+            Surf::Revolve(_, p) => (true, p.closed),
         }
     }
     fn to_uv(&self, p: D3) -> P2 {
         let f = self.frame();
         let d = p.sub(f.o);
         let (lx, ly, lz) = (d.dot(f.x), d.dot(f.y), d.dot(f.z));
-        match *self {
+        match self {
             Surf::Plane(_) => [lx, ly],
             Surf::Cyl(..) | Surf::Cone(..) => [ly.atan2(lx), lz],
             Surf::Sphere(_, r) => [ly.atan2(lx), (lz / r).clamp(-1.0, 1.0).asin()],
@@ -738,28 +863,47 @@ impl Surf {
                 let rad = (lx * lx + ly * ly).sqrt() - big;
                 [u, lz.atan2(rad)]
             }
+            Surf::Revolve(_, prof) => [ly.atan2(lx), prof.locate((lx * lx + ly * ly).sqrt(), lz)],
         }
     }
     fn from_uv(&self, uv: P2) -> D3 {
         let f = self.frame();
         let (u, v) = (uv[0], uv[1]);
         let ring = |r: f64| f.x.mul(r * u.cos()).add(f.y.mul(r * u.sin()));
-        match *self {
+        match self {
             Surf::Plane(_) => f.o.add(f.x.mul(u)).add(f.y.mul(v)),
-            Surf::Cyl(_, r) => f.o.add(ring(r)).add(f.z.mul(v)),
+            Surf::Cyl(_, r) => f.o.add(ring(*r)).add(f.z.mul(v)),
             Surf::Cone(_, r, semi) => f.o.add(ring(r + v * semi.tan())).add(f.z.mul(v)),
             Surf::Sphere(_, r) => f.o.add(ring(r * v.cos())).add(f.z.mul(r * v.sin())),
             Surf::Torus(_, big, small) => f.o.add(ring(big + small * v.cos())).add(f.z.mul(small * v.sin())),
+            Surf::Revolve(_, prof) => {
+                let (r, h) = prof.at(v);
+                f.o.add(ring(r)).add(f.z.mul(h))
+            }
         }
     }
     /// Metric scale of (u, v) so the triangulation works on nearly true shapes.
     fn metric(&self) -> (f64, f64) {
-        match *self {
+        match self {
             Surf::Plane(_) => (1.0, 1.0),
             Surf::Cyl(_, r) => (r.max(1e-6), 1.0),
             Surf::Cone(_, r, _) => (r.max(0.05), 1.0),
-            Surf::Sphere(_, r) => (r, r),
+            Surf::Sphere(_, r) => (*r, *r),
             Surf::Torus(_, big, small) => (big.max(1e-6), small.max(1e-6)),
+            Surf::Revolve(_, prof) => {
+                let r = prof.pts.iter().map(|p| p[0]).sum::<f64>() / prof.pts.len().max(1) as f64;
+                (r.max(0.05), if prof.closed { prof.len() / TAU } else { 1.0 })
+            }
+        }
+    }
+    /// Largest step in u and in v between the points of a curved face's
+    /// triangles, so they follow the surface closely.
+    fn steps(&self) -> (f64, f64) {
+        match self {
+            Surf::Plane(_) => (f64::MAX, f64::MAX),
+            Surf::Cyl(..) | Surf::Cone(..) => (0.24, f64::MAX),
+            Surf::Sphere(..) | Surf::Torus(..) => (0.24, 0.3),
+            Surf::Revolve(_, prof) => (0.24, if prof.closed { 0.3 } else { (prof.len() / 12.0).max(1e-4) }),
         }
     }
 }
@@ -779,30 +923,6 @@ fn unwrap_loop(uv: &mut [P2], pu: bool, pv: bool) {
             }
         }
     }
-}
-
-fn subdivide(t: [P2; 3], max_u: f64, max_v: f64, depth: u32, out: &mut Vec<[P2; 3]>) {
-    if depth == 0 {
-        out.push(t);
-        return;
-    }
-    let mut worst = (0usize, 0.0f64);
-    for i in 0..3 {
-        let (a, b) = (t[i], t[(i + 1) % 3]);
-        let s = ((a[0] - b[0]).abs() / max_u).max((a[1] - b[1]).abs() / max_v);
-        if s > worst.1 {
-            worst = (i, s);
-        }
-    }
-    if worst.1 <= 1.0 {
-        out.push(t);
-        return;
-    }
-    let i = worst.0;
-    let (a, b, c) = (t[i], t[(i + 1) % 3], t[(i + 2) % 3]);
-    let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    subdivide([a, m, c], max_u, max_v, depth - 1, out);
-    subdivide([m, b, c], max_u, max_v, depth - 1, out);
 }
 
 fn newell(pts: &[D3]) -> D3 {
@@ -847,7 +967,7 @@ fn flat_fallback(loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     }
 }
 
-fn param_face(s: Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
+fn param_face(s: &Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     let (pu, pv) = s.periodic();
     let (mu, mv) = s.metric();
     let mut uvs: Vec<Vec<P2>> = loops
@@ -867,16 +987,23 @@ fn param_face(s: Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     if pu && uvs.iter().any(|l| wraps(l, 0)) {
         let band: Vec<&Vec<P2>> = uvs.iter().filter(|l| wraps(l, 0)).collect();
         if band.len() == 2 && !pv {
-            // A full band between two circles: build it directly.
+            // A full band between two circles: build it directly, in rows
+            // when the surface bends along v.
             let n = 48;
             let level = |l: &Vec<P2>| l.iter().map(|p| p[1]).sum::<f64>() / l.len() as f64;
             let (v0, v1) = (level(band[0]), level(band[1]));
-            for i in 0..n {
-                let a = TAU * i as f64 / n as f64;
-                let b = TAU * (i + 1) as f64 / n as f64;
-                let q = [s.from_uv([a, v0]), s.from_uv([b, v0]), s.from_uv([b, v1]), s.from_uv([a, v1])];
-                out.push([q[0], q[1], q[2]]);
-                out.push([q[0], q[2], q[3]]);
+            let max_v = s.steps().1;
+            let rows = if max_v < f64::MAX { ((v1 - v0).abs() / max_v).ceil().clamp(1.0, 64.0) as usize } else { 1 };
+            for j in 0..rows {
+                let va = v0 + (v1 - v0) * j as f64 / rows as f64;
+                let vb = v0 + (v1 - v0) * (j + 1) as f64 / rows as f64;
+                for i in 0..n {
+                    let a = TAU * i as f64 / n as f64;
+                    let b = TAU * (i + 1) as f64 / n as f64;
+                    let q = [s.from_uv([a, va]), s.from_uv([b, va]), s.from_uv([b, vb]), s.from_uv([a, vb])];
+                    out.push([q[0], q[1], q[2]]);
+                    out.push([q[0], q[2], q[3]]);
+                }
             }
             return;
         }
@@ -897,19 +1024,19 @@ fn param_face(s: Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
         }
     }
     let scaled: Vec<Vec<P2>> = uvs.iter().map(|l| l.iter().map(|p| [p[0] * mu, p[1] * mv]).collect()).collect();
-    let tris = triangulate(scaled[0].clone(), scaled[1..].to_vec());
-    let curved = !matches!(s, Surf::Plane(_));
+    let tris = if matches!(s, Surf::Plane(_)) {
+        triangulate(scaled[0].clone(), scaled[1..].to_vec())
+    } else {
+        // Cells (in true size) small enough to follow the curve: a step of
+        // `steps()` each way; cylinders and cones are straight along v, so
+        // whole columns are enough there.
+        let (su, sv) = s.steps();
+        let cu = su * mu;
+        let cv = if sv < f64::MAX { sv * mv } else { f64::MAX };
+        triangulate_grid(scaled[0].clone(), scaled[1..].to_vec(), [cu, cv])
+    };
     for t in tris {
-        let t = t.map(|p| [p[0] / mu, p[1] / mv]);
-        if curved {
-            let mut sub = Vec::new();
-            subdivide(t, if pu { 0.24 } else { f64::MAX }, if pv { 0.3 } else { f64::MAX }, 8, &mut sub);
-            for st in sub {
-                out.push(st.map(|p| s.from_uv(p)));
-            }
-        } else {
-            out.push(t.map(|p| s.from_uv(p)));
-        }
+        out.push(t.map(|p| s.from_uv([p[0] / mu, p[1] / mv])));
     }
 }
 
@@ -1036,6 +1163,66 @@ pub struct StepMesh {
     pub tris: Vec<([V3; 3], [f32; 3])>,
 }
 
+/// SURFACE_OF_REVOLUTION('', curve, AXIS1_PLACEMENT('', point, direction)):
+/// its profile curve as distance from the axis and height along it.
+fn revolution(m: &Model, s: &Ent, loops: &[Vec<D3>]) -> Option<Surf> {
+    let curve = m.curve(s.args.get(1)?.r()?)?;
+    let axis = m.ent(s.args.get(2)?.r()?)?;
+    let o = m.point(axis.args.get(1)?.r()?)?;
+    let z = axis.args.get(2).and_then(|a| a.r()).and_then(|r| m.dir(r)).unwrap_or(d3(0.0, 0.0, 1.0));
+    let x = if z.x.abs() < 0.9 { d3(1.0, 0.0, 0.0) } else { d3(0.0, 1.0, 0.0) };
+    let x = x.sub(z.mul(x.dot(z))).norm();
+    let frame = Frame { o, x, y: z.cross(x), z };
+    // The curve as 3D points.
+    let pts: Vec<D3> = match curve.name.as_str() {
+        "CIRCLE" | "ELLIPSE" => {
+            let f = m.frame(curve.args.get(1)?.r()?)?;
+            let r1 = curve.args.get(2)?.f()?;
+            let r2 = if curve.name == "ELLIPSE" { curve.args.get(3)?.f()? } else { r1 };
+            (0..=96).map(|i| {
+                let a = TAU * i as f64 / 96.0;
+                f.o.add(f.x.mul(r1 * a.cos())).add(f.y.mul(r2 * a.sin()))
+            }).collect()
+        }
+        "LINE" => {
+            let p0 = m.point(curve.args.get(1)?.r()?)?;
+            let vec = m.ent(curve.args.get(2)?.r()?)?;
+            let dir = m.dir(vec.args.get(1)?.r()?)?;
+            // Only the stretch the face's edges reach (plus a margin).
+            let ts = loops.iter().flatten().map(|p| p.sub(p0).dot(dir));
+            let (t0, t1) = ts.fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+            if t0 > t1 {
+                return None;
+            }
+            let pad = (t1 - t0) * 0.05 + 1e-3;
+            vec![p0.add(dir.mul(t0 - pad)), p0.add(dir.mul(t1 + pad))]
+        }
+        "B_SPLINE_CURVE_WITH_KNOTS" => bspline_curve(m, &curve.args)?,
+        "" => complex_bspline(m, curve)?,
+        _ => return None,
+    };
+    if pts.len() < 2 {
+        return None;
+    }
+    let closed = pts[0].sub(pts[pts.len() - 1]).len() < 1e-7;
+    let mut prof = Vec::with_capacity(pts.len());
+    let mut len = 0.0;
+    for (i, p) in pts.iter().enumerate() {
+        let d = p.sub(o);
+        let h = d.dot(z);
+        let r = d.sub(z.mul(h)).len();
+        if i > 0 {
+            let q: &[f64; 3] = &prof[i - 1];
+            len += ((r - q[0]).powi(2) + (h - q[1]).powi(2)).sqrt();
+        }
+        prof.push([r, h, len]);
+    }
+    if len <= 1e-9 {
+        return None;
+    }
+    Some(Surf::Revolve(frame, Profile { pts: prof, closed }))
+}
+
 pub fn load(path: &Path) -> Option<StepMesh> {
     let bytes = std::fs::read(path).ok()?;
     if !bytes.starts_with(b"ISO-10303-21") && find(&bytes[..bytes.len().min(200)], b"ISO-10303-21").is_none() {
@@ -1157,6 +1344,9 @@ pub fn load(path: &Path) -> Option<StepMesh> {
             loops.push(o);
         }
         loops.extend(holes);
+        if loops.is_empty() {
+            continue;
+        }
         let mut out: Vec<[D3; 3]> = Vec::new();
         let surf = f.args.get(2).and_then(|a| a.r()).and_then(|r| ents.get(&r));
         let surf_kind = surf.and_then(|s| {
@@ -1167,6 +1357,7 @@ pub fn load(path: &Path) -> Option<StepMesh> {
                 "CONICAL_SURFACE" => Some(Surf::Cone(fr?, s.args.get(2)?.f()?, s.args.get(3)?.f()?)),
                 "SPHERICAL_SURFACE" => Some(Surf::Sphere(fr?, s.args.get(2)?.f()?)),
                 "TOROIDAL_SURFACE" => Some(Surf::Torus(fr?, s.args.get(2)?.f()?, s.args.get(3)?.f()?)),
+                "SURFACE_OF_REVOLUTION" => revolution(&m, s, &loops),
                 _ => None,
             }
         });
@@ -1175,11 +1366,8 @@ pub fn load(path: &Path) -> Option<StepMesh> {
             Surf::Cone(f, r, a) if a.abs() > PI / 2.0 => Surf::Cone(f, r, a.to_radians()),
             other => other,
         });
-        if loops.is_empty() {
-            continue;
-        }
         match (surf_kind, surf) {
-            (Some(s), _) => param_face(s, &loops, &mut out),
+            (Some(s), _) => param_face(&s, &loops, &mut out),
             (None, Some(s)) if s.name == "B_SPLINE_SURFACE_WITH_KNOTS" => {
                 if bspline_surface(&m, &s.args, None, &mut out).is_none() {
                     flat_fallback(&loops, &mut out);
@@ -1335,3 +1523,4 @@ impl Placer {
         }
     }
 }
+

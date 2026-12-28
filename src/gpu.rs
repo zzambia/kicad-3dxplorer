@@ -58,6 +58,8 @@ struct FrameCb {
 struct VertP {
     pos: [f32; 3],
     uv: [f32; 2],
+    /// Corner normal for smooth shading (zero: use the face normal).
+    n: [f32; 3],
 }
 
 #[repr(C)]
@@ -535,10 +537,11 @@ impl Gpu {
         let mut verts = Vec::with_capacity(scene.tris.len() * 3);
         let mut tris = Vec::with_capacity(scene.tris.len());
         for (i, t) in scene.tris.iter().enumerate() {
-            for k in 0..3 {
-                verts.push(VertP { pos: [t.p[k].x, t.p[k].y, t.p[k].z], uv: t.uv[k] });
-            }
             let n = scene.normals.get(i).copied().unwrap_or_else(|| crate::render::tri_normal(t));
+            let cn = scene.corners.get(i).copied().unwrap_or([n; 3]);
+            for k in 0..3 {
+                verts.push(VertP { pos: [t.p[k].x, t.p[k].y, t.p[k].z], uv: t.uv[k], n: [cn[k].x, cn[k].y, cn[k].z] });
+            }
             let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
             tris.push(TriInfo {
                 normal: [n.x, n.y, n.z],

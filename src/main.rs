@@ -2,6 +2,7 @@
 //! KiCad 3Dxplorer: a 3D viewer for KiCad boards, with a GPUI-Kit interface.
 
 mod cluster;
+mod smooth;
 mod dialogs;
 mod edges;
 mod font;
