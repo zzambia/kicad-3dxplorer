@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
@@ -16,11 +16,15 @@ fluent-bundle = "0.16"
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
+rayon = "1.12.0"
 sys-locale = "0.3"
 unic-langid = "0.9"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_System_Com"] }
+# Direct3D 11 for drawing the 3D view on the graphics card (the same version
+# GPUI uses for its own drawing).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows-sys ={ version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_System_Com"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"

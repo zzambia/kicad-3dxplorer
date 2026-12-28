@@ -25,6 +25,32 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-28
+
+### Added
+- Graphics card renderer (Direct3D 11) that draws the same picture as the
+  processor renderer, including textures, see-through components, edge lines
+  and supersampling. It is on by default, can be switched off in
+  **View → Draw with the graphics card**, and falls back to the processor by
+  itself if the graphics card cannot be used. The status bar shows which one
+  is drawing.
+- `--cpu` to start with the processor renderer, and `--gpu` to make
+  `--export` pictures on the graphics card.
+- `--bench` now also compares the graphics card with the processor, and the
+  simplified models with the exact ones.
+
+### Changed
+- The 3D picture is drawn on a background thread; the interface shows the
+  latest finished picture and never waits for it.
+- The component list builds only the rows on screen, and scrolls to a
+  component picked in the 3D view.
+- The processor renderer keeps its threads (`rayon`) and buffers between
+  frames, skips groups of triangles that are off screen or too small to
+  cover a pixel, uses simplified copies of dense models while moving, draws
+  near things first, and balances work better between threads.
+- A frame while turning a large board now takes about 8 ms instead of 33 ms.
+  See `docs/PERFORMANCE.md`.
+
 ## 0.4.0 — 2026-12-28
 
 ### Added

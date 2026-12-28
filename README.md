@@ -24,16 +24,20 @@ export pictures or an A4 drawing sheet with a title block.
   resolving KiCad path variables such as `${KICAD8_3DMODEL_DIR}` and
   `${KIPRJMOD}`, and the standard KiCad install folders. A simple block
   stands in when a model is missing.
-- **Fast software renderer**: the program draws the 3D view itself on all
-  processor cores. It supersamples when the view is still, uses multi-level
-  textures, and adds sharper patches when you zoom in, so silkscreen text
-  stays readable.
+- **Fast rendering**: the 3D view is drawn on the graphics card (Direct3D 11)
+  by default, or by the program's own renderer on all processor cores
+  (**View → Draw with the graphics card**). If the graphics card cannot be
+  used, the program switches to the processor by itself. Pictures are drawn
+  in the background, so the interface never waits for them. The view is
+  supersampled when still, uses multi-level textures, and gets sharper
+  patches when you zoom in, so silkscreen text stays readable.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline.
 - **Views**: 3D, top, bottom, front, back, left and right presets; perspective
   or parallel projection; axes.
 - **Drawing styles**: solid, solid with edges, hidden line, and wireframe.
-- **Components**: a list of all components. Click one to see its reference,
+- **Components**: a list of all components (only the visible rows are built,
+  so long lists stay fast). Click one to see its reference,
   value, footprint and 3D model. Each component can be shown or hidden, or
   made partly transparent with an opacity slider. You can also show only that
   component.
@@ -96,10 +100,11 @@ option takes a board, `-` means the built-in sample board.
 
 | Option | Meaning |
 |---|---|
-| `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`) |
+| `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`); add `--gpu` to draw it on the graphics card |
 | `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
 | `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
+| `--cpu` | Start with the processor renderer instead of the graphics card |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |
@@ -136,6 +141,8 @@ on Windows.
 | `src/scene.rs` | Building the 3D scene from the board and its models |
 | `src/step.rs`, `src/vrml.rs` | STEP and VRML 3D model readers, model path resolution |
 | `src/render.rs` | Multi-threaded software renderer (z-buffer, supersampling, transparency) |
+| `src/cluster.rs` | Groups of triangles with bounding boxes for culling, and simplified copies |
+| `src/gpu.rs`, `src/gpu.hlsl` | Direct3D 11 renderer and its shaders (Windows) |
 | `src/edges.rs` | Edges for the line drawing styles |
 | `src/texture.rs` | Silkscreen, mask and copper textures with levels of detail |
 | `src/overlay.rs` | Measurements drawn over the 3D view |
@@ -144,7 +151,7 @@ on Windows.
 | `src/i18n.rs` | Language choice and Fluent translations |
 | `src/sample.rs` | The built-in sample board |
 | `locales/` | Translation files, one folder per language |
-| `docs/PERFORMANCE.md` | Frame-time profile and proposed optimisations |
+| `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
 | `build.rs` | Puts the icon and version information into the Windows `.exe` |
@@ -160,5 +167,7 @@ is tagged in Git as `vMAJOR.MINOR.PATCH`, and the changes are listed in
 - [gpui-kit](https://crates.io/crates/gpui-kit): GPUI, GPUI Component and icons
 - [image](https://crates.io/crates/image): PNG and JPG export
 - [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
+- [rayon](https://crates.io/crates/rayon): worker thread pool for the processor renderer
+- [windows](https://crates.io/crates/windows): Direct3D 11 for the graphics card renderer
 - [windows-sys](https://crates.io/crates/windows-sys), [raw-window-handle](https://crates.io/crates/raw-window-handle): native dialogs
 - [winresource](https://crates.io/crates/winresource): icon in the Windows `.exe`

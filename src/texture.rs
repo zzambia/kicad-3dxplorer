@@ -492,6 +492,11 @@ impl Texture {
         Texture { w, h, levels }
     }
 
+    /// The full-size pixels (RGBA, colour not multiplied by alpha).
+    pub fn pixels(&self) -> &[u8] {
+        &self.levels[0].data
+    }
+
     /// Sample at a level of detail (0 = full size, 1 = half size, ...),
     /// blending the two nearest levels.
     #[inline]

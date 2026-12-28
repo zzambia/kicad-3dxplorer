@@ -1,4 +1,4 @@
-# Performance profile — 2026-12-28 (version 0.4.0)
+# Performance profile — 2026-12-28 (versions 0.4.0 and 0.5.0)
 
 How long a frame takes while the board is being turned, where that time goes,
 and what would make it faster.
@@ -95,3 +95,65 @@ Fixed costs measured by `--bench`:
 
 Together, steps 1–4 should bring a frame on this board from about 33 ms down
 to about 8–12 ms (80–120 frames per second) without touching the GPU.
+
+## After the optimisations (version 0.5.0)
+
+All six proposals were carried out:
+
+1. **Virtualised component list.** The list is a `uniform_list` that builds
+   only the visible rows. Picking a component in the 3D view scrolls the list
+   to it.
+2. **Persistent pool and reused buffers.** The renderer uses the `rayon`
+   thread pool, keeps its working buffers between frames, and reuses the
+   previous picture's memory for the next one.
+3. **Component culling and simplified copies.** The scene is split into
+   groups of at most 512 triangles, each with a bounding box. Groups that are
+   off screen or fall between pixel centres are skipped. Dense flat-shaded
+   models get up to three simplified copies (vertex clustering), used only
+   for moving pictures when the simplification is smaller than half a pixel.
+4. **Background rendering.** The 3D picture is drawn on a background thread.
+   The window always shows the latest finished picture and never waits.
+5. **Front to back, balanced bands.** Groups are sorted nearest first. The
+   picture is cut into many thin bands, and the busiest bands are handed out
+   first.
+6. **GPU rendering.** A Direct3D 11 renderer (`src/gpu.rs`, `src/gpu.hlsl`)
+   draws the same picture on the graphics card: the same lighting, textures
+   with levels of detail, see-through pass, edge lines and supersampling. It
+   is on by default (**View → Draw with the graphics card**). If the graphics
+   card cannot be used, the program falls back to the processor by itself and
+   says so. `--cpu` starts with the processor renderer.
+
+### Results
+
+Same machine and board.
+
+| Measurement | 0.4.0 | 0.5.0 (processor) | 0.5.0 (graphics card) |
+|---|---:|---:|---:|
+| Whole window frame while turning (median) | 33 ms | 8.4 ms | 8.3 ms (120 fps) |
+| Interface build + layout | 8.2 ms | 1.25 ms | 1.25 ms |
+| Moving picture, 1600 × 1100 | 8.5 ms | 5.0 ms | about 7 ms |
+| Still picture, supersampled ×2 | 18.5 ms | 9 ms | about 10 ms |
+| Solid with edges | 11.5 ms | 6 ms | about 8 ms |
+| Hidden line, moving | 12 ms | 5 ms | about 8 ms |
+| Hidden line, still | 24 ms | 12 ms | about 9 ms |
+| Wireframe | 15 ms | 5 ms | about 8 ms |
+
+The window frame is now capped by the screen's refresh rate (120 Hz), and
+because the 3D picture is drawn in the background, the interface stays smooth
+even when a picture takes longer.
+
+On the graphics card most of the time is spent copying the finished picture
+back from the card so that the interface can show it, not drawing it. That
+is why its time hardly depends on the style or on supersampling.
+
+### Checks
+
+- Processor renderer, 0.4.0 against 0.5.0 exports: solid identical; hidden
+  line 0.25% of pixels differ (sub-pixel line positions only).
+- Graphics card against processor: component ids agree on 99.99% of pixels;
+  depth differs by a median of 5.5e-7 (relative). Visible differences are
+  sub-pixel shifts of edge lines.
+- Simplified copies against the exact models while moving: 0.02% of pixels
+  differ visibly, with 242 670 instead of 594 460 triangles projected.
+
+`--bench` prints all of these comparisons.

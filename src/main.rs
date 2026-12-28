@@ -1,9 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! KiCad 3Dxplorer: a 3D viewer for KiCad boards, with a GPUI-Kit interface.
 
+mod cluster;
 mod dialogs;
 mod edges;
 mod font;
+#[cfg(windows)]
+mod gpu;
 mod i18n;
 mod overlay;
 mod pcb;
@@ -22,7 +25,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::scroll::{ScrollableElement, ScrollbarMode};
+use gpui_kit::component::scroll::{ScrollableElement, Scrollbar, ScrollbarMode};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -153,7 +156,7 @@ fn apply_theme(choice: ThemeChoice, window: &mut Window, cx: &mut App) {
     Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct RenderKey {
     w: usize,
     h: usize,
@@ -167,6 +170,8 @@ struct RenderKey {
     style: RenderStyle,
     /// Version of the components' visibility and opacity.
     vis: u64,
+    /// Drawn by the graphics card.
+    gpu: bool,
 }
 
 #[derive(Default)]
@@ -184,6 +189,14 @@ struct ViewState {
     last_ms: f32,
     /// Timing of the current frame, for `--profile`.
     prof: FrameTiming,
+    /// A picture is being drawn on a worker thread.
+    busy: bool,
+    /// A finished picture waiting to be shown, with what it was drawn for.
+    incoming: Option<(RenderKey, render::Frame)>,
+    /// Memory of a picture no longer shown, reused by the next one.
+    spare: Option<render::Frame>,
+    /// The picture on screen matches the current camera and settings.
+    current: bool,
 }
 
 /// Where one window frame's time went (filled while drawing, read by `--profile`).
@@ -251,6 +264,8 @@ fn screen_options(style: RenderStyle, dark: bool, ss: usize, scale: f32) -> rend
     o.style = style;
     o.ink = if dark && style == RenderStyle::Wireframe { [0.86, 0.90, 0.96] } else { [0.07, 0.08, 0.10] };
     o.line_width = scale.max(1.0);
+    // Quick pictures (while moving) may use the simplified far-away model parts.
+    o.lod = ss == 1;
     o
 }
 
@@ -325,12 +340,22 @@ struct Viewer {
     overlay_ver: u64,
     /// Height of the component list, fitted to the room left in the sidebar.
     list_h: Rc<std::cell::Cell<f32>>,
+    /// Footprint indices in list order, and the list's scroll position. Only
+    /// the rows in view are built, so a long list costs nothing while turning.
+    comp_order: Rc<Vec<usize>>,
+    comp_scroll: UniformListScrollHandle,
     /// Bottom edge of the sidebar in the window, measured while drawing.
     sidebar_bottom: Rc<std::cell::Cell<f32>>,
+    /// Draw the 3D view with the graphics card (falls back to the processor).
+    gpu: bool,
+    /// The graphics card failed and the user has been told.
+    gpu_failed: bool,
 }
 
 /// The component list never gets shorter than this; the sidebar scrolls instead.
 const LIST_MIN_H: f32 = 220.0;
+/// Height of one row of the component list (all rows are the same height).
+const COMP_ROW_H: f32 = 30.0;
 
 /// Which part of a board face needs a sharper texture, and how sharp.
 #[derive(Clone, Copy, Debug)]
@@ -393,6 +418,10 @@ impl Viewer {
             slider_for: None,
             overlay_ver: 0,
             list_h: Rc::new(std::cell::Cell::new(380.0)),
+            comp_order: Rc::new(Vec::new()),
+            comp_scroll: UniformListScrollHandle::new(),
+            gpu: cfg!(windows) && !std::env::args().any(|a| a == "--cpu"),
+            gpu_failed: false,
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
         match file {
@@ -445,6 +474,10 @@ impl Viewer {
         self.alpha = vec![1.0; board.footprints.len()];
         self.slider_for = None;
         self.update_opacity();
+        // The component list's order (R1, R2, R10…), sorted once per board.
+        let mut order: Vec<usize> = (0..board.footprints.len()).collect();
+        order.sort_by_cached_key(|&i| natural_key(&board.footprints[i].reference));
+        self.comp_order = Rc::new(order);
         self.board = Some(Arc::new(board));
         self.selected = None;
         self.measures.clear();
@@ -494,7 +527,7 @@ impl Viewer {
         let prev = self.view.borrow().prof;
         p.seen += 1;
         // The first frames load the board and fill caches: leave them out.
-        if p.seen > 20 && prev.fresh {
+        if p.seen > 20 {
             if let (Some(start), Some(painted)) = (prev.start, prev.painted) {
                 let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f32() * 1000.0;
                 p.rows.push((ms(start, now), ms(painted, now), prev));
@@ -876,6 +909,9 @@ impl Viewer {
                     Some(id) if id > 0 => Some(id as usize - 1),
                     _ => None,
                 };
+                if let Some(i) = self.selected {
+                    self.reveal_in_list(i);
+                }
             }
             cx.notify();
         }
@@ -1459,6 +1495,66 @@ impl Viewer {
             .when_some(self.error.clone(), |el, e| el.child(Tag::danger().child(e)))
     }
 
+    /// The rows `range` of the component list (in list order). Called by the
+    /// list for the rows in view only.
+    fn component_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(b) = self.board.clone() else { return Vec::new() };
+        let theme = cx.theme().clone();
+        let eye_tip: SharedString = t!("comp-eye-tip").into();
+        let bottom: SharedString = t!("tag-bottom").into();
+        let order = self.comp_order.clone();
+        order[range.start.min(order.len())..range.end.min(order.len())]
+            .iter()
+            .map(|&i| {
+                let fp = &b.footprints[i];
+                let sel = self.selected == Some(i);
+                let hidden = self.hidden.get(i).copied().unwrap_or(false);
+                let alpha = self.alpha.get(i).copied().unwrap_or(1.0);
+                let eye_tip = eye_tip.clone();
+                h_flex()
+                    .id(("fp", i))
+                    .w_full()
+                    .h(px(COMP_ROW_H))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(sel, |d| d.bg(theme.list_active))
+                    .hover(|d| d.bg(theme.list_hover))
+                    .when(hidden, |d| d.opacity(0.45))
+                    .child(div().w(px(52.0)).flex_none().font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
+                    .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(bottom.clone())))
+                    .when(!hidden && alpha < 0.995, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{:.0}%", alpha * 100.0))))
+                    .child(
+                        Button::new(("eye", i))
+                            .icon(if hidden { Lucide::EyeOff } else { Lucide::Eye })
+                            .xsmall()
+                            .ghost()
+                            .tooltip(eye_tip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_hidden(i);
+                                cx.notify();
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = if this.selected == Some(i) { None } else { Some(i) };
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Bring a component's row into view in the list (after picking it in 3D).
+    fn reveal_in_list(&self, i: usize) {
+        if let Some(row) = self.comp_order.iter().position(|&k| k == i) {
+            self.comp_scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let look = self.look;
@@ -1508,7 +1604,20 @@ impl Viewer {
             .child(Switch::new("sw-axes").label(t!("sw-axes")).checked(self.axes).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.axes = *v;
                 cx.notify();
-            })));
+            })))
+            .when(cfg!(windows), |el| {
+                el.child(
+                    Switch::new("sw-gpu")
+                        .label(t!("sw-gpu"))
+                        .checked(self.gpu)
+                        .small()
+                        .tooltip(t!("sw-gpu-tip"))
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.gpu = *v;
+                            cx.notify();
+                        })),
+                )
+            });
 
         let mut swatches = h_flex().gap_1p5().flex_wrap();
         for c in MaskColor::ALL {
@@ -1554,51 +1663,17 @@ impl Viewer {
             }
         }
 
-        let mut list = v_flex().gap_0p5().pr_3();
         let count = self.board.as_ref().map(|b| b.footprints.len()).unwrap_or(0);
-        if let Some(b) = &self.board {
-            let mut order: Vec<usize> = (0..b.footprints.len()).collect();
-            order.sort_by(|a, c| natural_key(&b.footprints[*a].reference).cmp(&natural_key(&b.footprints[*c].reference)));
-            for i in order {
-                let fp = &b.footprints[i];
-                let sel = self.selected == Some(i);
-                let hidden = self.hidden.get(i).copied().unwrap_or(false);
-                let alpha = self.alpha.get(i).copied().unwrap_or(1.0);
-                list = list.child(
-                    h_flex()
-                        .id(("fp", i))
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .rounded_md()
-                        .text_sm()
-                        .cursor_pointer()
-                        .when(sel, |d| d.bg(theme.list_active))
-                        .hover(|d| d.bg(theme.list_hover))
-                        .when(hidden, |d| d.opacity(0.45))
-                        .child(div().w(px(52.0)).font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
-                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
-                        .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(t!("tag-bottom"))))
-                        .when(!hidden && alpha < 0.995, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{:.0}%", alpha * 100.0))))
-                        .child(
-                            Button::new(("eye", i))
-                                .icon(if hidden { Lucide::EyeOff } else { Lucide::Eye })
-                                .xsmall()
-                                .ghost()
-                                .tooltip(t!("comp-eye-tip"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_hidden(i);
-                                    cx.notify();
-                                })),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = if this.selected == Some(i) { None } else { Some(i) };
-                            cx.notify();
-                        })),
-                );
-            }
-        }
+        // Only the rows in view are built (see `component_rows`).
+        let list = uniform_list("components", self.comp_order.len(), cx.processor(|this: &mut Viewer, range: std::ops::Range<usize>, _window, cx| this.component_rows(range, cx)))
+            .track_scroll(&self.comp_scroll)
+            .size_full()
+            .pr_3();
+        let list = div()
+            .relative()
+            .size_full()
+            .child(list)
+            .child(div().absolute().top_0().right_0().bottom_0().w(Scrollbar::width()).child(Scrollbar::vertical(&self.comp_scroll)));
         // The component list scrolls on its own, with a scrollbar that can be dragged.
         // It is as tall as the room left at the bottom of the sidebar: a probe
         // measures where the list starts and resizes it on the next frame.
@@ -1634,7 +1709,6 @@ impl Viewer {
                 .border_color(theme.border)
                 .bg(theme.background)
                 .p_1()
-                .overflow_y_scrollbar()
                 .child(list),
         );
         // Show, hide or make solid every component at once, above the list.
@@ -1848,12 +1922,15 @@ impl Render for Viewer {
         self.view.borrow_mut().prof = FrameTiming { start: Some(frame_start), ..Default::default() };
 
         // Screenshot mode: draw ~120 frames, save the window picture, quit.
+        // The 3D picture is drawn in the background, so also wait until the
+        // one on screen is up to date (at most ~3000 frames).
         if let Some(shot) = &mut self.shot {
             shot.frames += 1;
             if shot.frames == 1 || shot.frames == 10 {
                 send_to_back(window);
             }
-            if shot.frames >= 120 {
+            let current = self.view.borrow().current;
+            if shot.frames >= 3000 || (shot.frames >= 120 && current) {
                 let path = shot.path.clone();
                 match window.render_to_image() {
                     Ok(img) => {
@@ -1930,38 +2007,99 @@ impl Render for Viewer {
         let style = self.style;
         let marks = self.overlay_data();
         let overlay_ver = self.overlay_ver;
+        // The graphics card, unless it failed: then say so once and stay on the processor.
+        #[cfg(windows)]
+        if self.gpu && !self.gpu_failed {
+            if let Some(e) = gpu::failure() {
+                self.gpu_failed = true;
+                self.gpu = false;
+                eprintln!("{e}");
+                self.notice = Some((t!("notice-gpu-failed"), Instant::now()));
+            }
+        }
+        let use_gpu = self.gpu;
 
+        let weak = cx.entity().downgrade();
         let viewport = canvas(
-            move |bounds, window, _cx| {
+            move |bounds, window, cx| {
                 let scale = window.scale_factor();
                 let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
                 let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
-                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis };
-                let mut st = state.borrow_mut();
+                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu };
+                let mut guard = state.borrow_mut();
+                let st = &mut *guard;
                 st.bounds = Some(bounds);
                 st.scale = scale;
                 if let Some(t) = st.prof.start {
                     st.prof.ui_ms = t.elapsed().as_secs_f32() * 1000.0;
                 }
                 (st.prof.w, st.prof.h, st.prof.scale, st.prof.ss) = (w, h, scale, ss);
-                let fresh = st.key.as_ref() != Some(&key) || st.image.is_none();
-                if fresh {
-                    let t0 = Instant::now();
-                    let mut opts = screen_options(style, dark, ss, scale);
-                    opts.highlight = highlight;
-                    opts.axes = axes;
-                    opts.opacity = Some(opacity.clone());
-                    let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
-                    st.base = std::mem::take(&mut frame.bgra);
+
+                // A picture finished in the background: show it. The one it
+                // replaces lends its memory to the next picture.
+                let mut fresh = false;
+                if let Some((k, mut frame)) = st.incoming.take() {
+                    let old_base = std::mem::replace(&mut st.base, std::mem::take(&mut frame.bgra));
                     st.prof.fresh = true;
                     st.prof.stats = frame.stats;
-                    st.frame = Some(frame);
-                    st.key = Some(key);
-                    st.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    st.last_ms = frame.stats.total_ms;
+                    if let Some(mut old) = st.frame.replace(frame) {
+                        old.bgra = old_base;
+                        st.spare = Some(old);
+                    }
+                    st.key = Some(k);
+                    fresh = true;
                 }
-                if fresh || st.overlay != Some(overlay_ver) {
+
+                // The 3D picture is drawn on a worker thread, so the window
+                // never waits for it: while one is being drawn the last one stays
+                // on screen, and the next starts as soon as it is done, with the
+                // newest camera.
+                st.current = st.key.as_ref() == Some(&key) && !st.busy;
+                if st.key.as_ref() != Some(&key) && !st.busy {
+                    st.busy = true;
+                    let spare = st.spare.take();
+                    let (scene, details, opacity) = (scene.clone(), details.clone(), opacity.clone());
+                    let job = cx.background_spawn(async move {
+                        let mut opts = screen_options(style, dark, ss, scale);
+                        opts.highlight = highlight;
+                        opts.axes = axes;
+                        opts.opacity = Some(opacity);
+                        // The graphics card when chosen; the processor when it
+                        // is not, or when the card fails.
+                        #[cfg(windows)]
+                        let spare = if use_gpu {
+                            match gpu::render(&scene, &details, &cam, w, h, &opts, spare) {
+                                Ok(f) => return f,
+                                Err(e) => {
+                                    eprintln!("{e}");
+                                    None
+                                }
+                            }
+                        } else {
+                            spare
+                        };
+                        render::render_into(&scene, &details, &cam, w, h, &opts, spare)
+                    });
+                    let (state, weak) = (state.clone(), weak.clone());
+                    cx.spawn(async move |cx| {
+                        let frame = job.await;
+                        {
+                            let mut st = state.borrow_mut();
+                            st.busy = false;
+                            st.incoming = Some((key, frame));
+                        }
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+
+                let shown = st.key;
+                if let Some(k) = shown.filter(|_| fresh || st.overlay != Some(overlay_ver) || st.image.is_none()) {
                     let t0 = Instant::now();
-                    // Measurements go on a copy, so moving the mouse never redraws the 3D.
+                    // Measurements go on a copy, so moving the mouse never redraws
+                    // the 3D; they use the camera the picture was drawn with.
+                    let (w, h, cam) = (k.w, k.h, k.cam);
                     let mut buf = st.base.clone();
                     marks.draw(&mut buf, w, h, &cam, scale);
                     if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
@@ -2042,6 +2180,7 @@ impl Render for Viewer {
             .on_scroll(cx.listener(Self::on_scroll));
 
         let last_ms = self.view.borrow().last_ms;
+        let drawn_by = self.view.borrow().frame.as_ref().map(|f| if f.stats.gpu { "GPU" } else { "CPU" }).unwrap_or("");
         let tris = self.info.as_ref().map(|i| i.triangles).unwrap_or(0);
         let sel_text = self
             .selected
@@ -2061,7 +2200,8 @@ impl Render for Viewer {
             .child(div().flex_1().child(sel_text))
             .when_some(notice, |el, n| el.child(div().text_color(theme.success).child(n)))
             .child(t!("status-view", yaw = format!("{:.0}", self.cam.yaw.rem_euclid(360.0)), pitch = format!("{:.0}", self.cam.pitch), dist = format!("{:.0}", self.cam.dist)))
-            .child(t!("status-stats", tris = tris, ms = format!("{last_ms:.0}")));
+            .child(t!("status-stats", tris = tris, ms = format!("{last_ms:.0}")))
+            .child(div().text_color(theme.primary).child(drawn_by));
 
         v_flex()
             .id("root")
@@ -2108,6 +2248,14 @@ fn bench(argv: &[String]) -> bool {
     }
     log += &format!("new 1600x1100 output buffers (21 MB, touched): {:.2} ms each\n", t.elapsed().as_secs_f32() * 1000.0 / 10.0);
     let t = Instant::now();
+    let cl = v.scene.clusters();
+    log += &format!(
+        "triangle groups: {} ({} simplified triangles) in {:.0} ms\n",
+        cl.list.len(),
+        cl.lod_tris.len(),
+        t.elapsed().as_secs_f32() * 1000.0
+    );
+    let t = Instant::now();
     let n_edges = v.scene.edges().len();
     log += &format!("edges: {n_edges} in {:.0} ms\n", t.elapsed().as_secs_f32() * 1000.0);
     for (label, w, h, ss, style) in [
@@ -2121,22 +2269,107 @@ fn bench(argv: &[String]) -> bool {
     ] {
         let mut times = Vec::new();
         let mut last = render::RenderStats::default();
-        for _ in 0..6 {
+        let mut prev: Option<render::Frame> = None;
+        for _ in 0..12 {
             v.cam.yaw += 4.0;
             let mut opts = screen_options(style, true, ss, 1.0);
             opts.axes = true;
             let t = Instant::now();
-            let f = render::render(&v.scene, &[], &v.cam, w, h, &opts);
+            // Like the window: each picture reuses the buffers of the one before.
+            let f = render::render_into(&v.scene, &[], &v.cam, w, h, &opts, prev.take());
             times.push(t.elapsed().as_secs_f32() * 1000.0);
             last = f.stats;
-            std::hint::black_box(f);
+            prev = Some(f);
         }
-        log += &format!("{label}: {:?} ms\n", times.iter().map(|t| t.round() as i32).collect::<Vec<_>>());
+        let mut sorted = times.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        log += &format!("{label}: median {:.1} ms, {:?}\n", sorted[sorted.len() / 2], times.iter().map(|t| t.round() as i32).collect::<Vec<_>>());
         let s = last;
         log += &format!(
-            "    last: edges {:.1}, project {:.1}, alloc {:.1}, raster {:.1} (cpu: clear {:.1}, tris {:.1}, ghost {:.1}, lines {:.1}, down {:.1}; busiest {:.1} vs avg {:.1}), kept {} of {}\n",
-            s.edges_ms, s.project_ms, s.alloc_ms, s.raster_ms, s.cpu_clear_ms, s.cpu_tris_ms, s.cpu_ghost_ms, s.cpu_lines_ms, s.cpu_down_ms, s.busiest_ms, s.average_ms, s.tris_kept, s.tris_in
+            "    last: groups {}/{} ({} simplified, {:.1} ms), edges {:.1}, project {:.1} ({} tris), alloc {:.1}, raster {:.1} (cpu: clear {:.1}, tris {:.1}, ghost {:.1}, lines {:.1}, down {:.1}; busiest {:.1} vs avg {:.1}), kept {} of {}\n",
+            s.groups_drawn, s.groups, s.groups_simplified, s.cull_ms, s.edges_ms, s.project_ms, s.tris_projected, s.alloc_ms, s.raster_ms, s.cpu_clear_ms, s.cpu_tris_ms, s.cpu_ghost_ms, s.cpu_lines_ms, s.cpu_down_ms, s.busiest_ms, s.average_ms, s.tris_kept, s.tris_in
         );
+        // The same pictures drawn by the graphics card.
+        #[cfg(windows)]
+        if gpu::available() {
+            let mut times = Vec::new();
+            let mut prev: Option<render::Frame> = None;
+            let mut last = render::RenderStats::default();
+            for _ in 0..12 {
+                v.cam.yaw += 4.0;
+                let mut opts = screen_options(style, true, ss, 1.0);
+                opts.axes = true;
+                let t = Instant::now();
+                match gpu::render(&v.scene, &[], &v.cam, w, h, &opts, prev.take()) {
+                    Ok(f) => {
+                        times.push(t.elapsed().as_secs_f32() * 1000.0);
+                        last = f.stats;
+                        prev = Some(f);
+                    }
+                    Err(e) => {
+                        log += &format!("    GPU failed: {e}\n");
+                        break;
+                    }
+                }
+            }
+            if !times.is_empty() {
+                let mut sorted = times.clone();
+                sorted.sort_by(|a, b| a.total_cmp(b));
+                log += &format!(
+                    "{label} GPU: median {:.1} ms, {:?}\n    last: upload {:.1}, draw + read back {:.1}\n",
+                    sorted[sorted.len() / 2],
+                    times.iter().map(|t| t.round() as i32).collect::<Vec<_>>(),
+                    last.project_ms,
+                    last.raster_ms
+                );
+            }
+        } else {
+            log += &format!("    GPU not available: {}\n", gpu::failure().unwrap_or_default());
+        }
+    }
+    // How much do the simplified far-away model parts (quick pictures) change the picture?
+    {
+        let mut opts = screen_options(RenderStyle::Solid, true, 1, 1.0);
+        let (w, h) = (1200, 800);
+        opts.lod = false;
+        let exact = render::render(&v.scene, &[], &v.cam, w, h, &opts);
+        opts.lod = true;
+        let quick = render::render(&v.scene, &[], &v.cam, w, h, &opts);
+        let n = w * h;
+        let differ = (0..n)
+            .filter(|&i| (0..3).any(|c| (exact.bgra[i * 4 + c] as i32 - quick.bgra[i * 4 + c] as i32).abs() > 24))
+            .count();
+        log += &format!(
+            "simplified vs exact {w}x{h}: {:.2}% of pixels differ visibly, {} vs {} triangles projected\n",
+            100.0 * differ as f32 / n as f32,
+            quick.stats.tris_projected,
+            exact.stats.tris_projected
+        );
+    }
+    // Do the graphics card's ids and depths (used for picking and measuring)
+    // agree with the processor's?
+    #[cfg(windows)]
+    if gpu::available() {
+        let mut opts = screen_options(RenderStyle::Solid, true, 1, 1.0);
+        opts.lod = false;
+        let (w, h) = (1200, 800);
+        let a = render::render(&v.scene, &[], &v.cam, w, h, &opts);
+        if let Ok(g) = gpu::render(&v.scene, &[], &v.cam, w, h, &opts, None) {
+            let n = w * h;
+            let same = (0..n).filter(|&i| a.ids[i] == g.ids[i]).count();
+            let mut rel: Vec<f32> = (0..n)
+                .filter(|&i| a.ids[i] != u32::MAX && a.ids[i] == g.ids[i])
+                .map(|i| ((a.depth[i] - g.depth[i]) / a.depth[i].abs().max(1e-9)).abs())
+                .collect();
+            rel.sort_by(|x, y| x.total_cmp(y));
+            let p = |q: f32| rel.get(((rel.len().max(1) - 1) as f32 * q) as usize).copied().unwrap_or(0.0);
+            log += &format!(
+                "GPU vs CPU {w}x{h}: ids agree on {:.2}% of pixels; depth difference median {:.1e}, p99 {:.1e}\n",
+                100.0 * same as f32 / n as f32,
+                p(0.5),
+                p(0.99)
+            );
+        }
     }
     if let (Some(b), Some(m)) = (&v.board, &v.masks) {
         let t = Instant::now();
@@ -2148,48 +2381,85 @@ fn bench(argv: &[String]) -> bool {
     true
 }
 
-/// The `--profile` report: mean, median and 90th percentile of each part of a frame.
+/// The `--profile` report: mean, median and 90th percentile of each part of a
+/// window frame, and of the 3D pictures drawn in the background meanwhile.
 fn profile_report(rows: &[(f32, f32, FrameTiming)], tris: usize) -> String {
     use std::fmt::Write as _;
+    type Row = (f32, f32, FrameTiming);
     let mut out = String::new();
-    let Some(first) = rows.first().map(|r| r.2) else { return "no frames\n".into() };
-    let st = |r: &(f32, f32, FrameTiming)| r.2.stats;
-    let _ = writeln!(out, "KiCad 3Dxplorer {} frame profile ({} frames while turning the board)", env!("CARGO_PKG_VERSION"), rows.len());
+    let pics: Vec<Row> = rows.iter().copied().filter(|r| r.2.fresh).collect();
+    let (Some(first), Some(pic)) = (rows.first().map(|r| r.2), pics.first().map(|r| r.2)) else { return "no frames\n".into() };
+    let secs: f32 = rows.iter().map(|r| r.0).sum::<f32>() / 1000.0;
+    let s = pic.stats;
+    let _ = writeln!(out, "KiCad 3Dxplorer {} frame profile ({} window frames while turning the board)", env!("CARGO_PKG_VERSION"), rows.len());
     let _ = writeln!(
         out,
-        "3D view {}x{} px (scale {:.2}, supersampling {}x), {} threads, {} bands, {} triangles ({} reached the raster stage)\n",
-        first.w, first.h, first.scale, first.ss, first.stats.threads, first.stats.bands, tris, first.stats.tris_kept
+        "3D view {}x{} px (scale {:.2}, supersampling {}x), drawn by the {}, {} triangles",
+        first.w,
+        first.h,
+        first.scale,
+        first.ss,
+        if s.gpu { "graphics card (Direct3D 11)" } else { "processor" },
+        tris
     );
-    let _ = writeln!(out, "{:<52} {:>8} {:>8} {:>8}", "ms", "mean", "median", "p90");
-    let line = |out: &mut String, name: &str, f: &dyn Fn(&(f32, f32, FrameTiming)) -> f32| {
-        let mut v: Vec<f32> = rows.iter().map(f).collect();
+    if !s.gpu {
+        let _ = writeln!(out, "{} threads, {} bands, {} triangle groups", s.threads, s.bands, s.groups);
+    }
+    let _ = writeln!(
+        out,
+        "window: {:.0} frames/s; new 3D pictures: {:.0}/s ({} in {:.1} s)\n",
+        rows.len() as f32 / secs.max(1e-3),
+        pics.len() as f32 / secs.max(1e-3),
+        pics.len(),
+        secs
+    );
+    let line = |out: &mut String, set: &[Row], name: &str, f: &dyn Fn(&Row) -> f32| {
+        let mut v: Vec<f32> = set.iter().map(f).collect();
+        if v.is_empty() {
+            return;
+        }
         v.sort_by(|a, b| a.total_cmp(b));
         let mean = v.iter().sum::<f32>() / v.len() as f32;
         let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
-        let _ = writeln!(out, "{name:<52} {mean:>8.2} {:>8.2} {:>8.2}", at(0.5), at(0.9));
+        let _ = writeln!(out, "{name:<56} {mean:>8.2} {:>8.2} {:>8.2}", at(0.5), at(0.9));
     };
-    line(&mut out, "WHOLE FRAME (time between frames)", &|r| r.0);
-    line(&mut out, "  interface build + layout (before the 3D view)", &|r| r.2.ui_ms);
-    line(&mut out, "  3D picture (software renderer)", &|r| st(r).total_ms);
-    line(&mut out, "    edge lines (line styles only)", &|r| st(r).edges_ms);
-    line(&mut out, "    project + sort triangles into bands", &|r| st(r).project_ms);
-    line(&mut out, "    allocate output buffers", &|r| st(r).alloc_ms);
-    line(&mut out, "    raster stage (wall clock)", &|r| st(r).raster_ms);
-    line(&mut out, "    axes", &|r| st(r).axes_ms);
-    line(&mut out, "  wrap picture as GPUI image (copy + measurements)", &|r| r.2.image_ms);
-    line(&mut out, "  rest of the interface: GPUI prepaint + paint", &|r| match (r.2.prepared, r.2.painted) {
+    let st = |r: &Row| r.2.stats;
+    let _ = writeln!(out, "{:<56} {:>8} {:>8} {:>8}", "WINDOW FRAME (ms)", "mean", "median", "p90");
+    line(&mut out, rows, "whole frame (time between frames)", &|r| r.0);
+    line(&mut out, rows, "  interface build + layout (before the 3D view)", &|r| r.2.ui_ms);
+    line(&mut out, rows, "  show a new 3D picture (copy + measurements + image)", &|r| r.2.image_ms);
+    line(&mut out, rows, "  rest of the interface: GPUI prepaint + paint", &|r| match (r.2.prepared, r.2.painted) {
         (Some(a), Some(b)) => b.saturating_duration_since(a).as_secs_f32() * 1000.0,
         _ => 0.0,
     });
-    line(&mut out, "  after painting: GPU upload, present, next frame", &|r| r.1);
-    let _ = writeln!(out, "\nraster stage, summed over all worker threads (CPU ms):");
-    line(&mut out, "  clear to background", &|r| st(r).cpu_clear_ms);
-    line(&mut out, "  triangles (depth test, texture sampling)", &|r| st(r).cpu_tris_ms);
-    line(&mut out, "  see-through pass", &|r| st(r).cpu_ghost_ms);
-    line(&mut out, "  edge lines", &|r| st(r).cpu_lines_ms);
-    line(&mut out, "  downsample + copy out", &|r| st(r).cpu_down_ms);
-    line(&mut out, "  busiest worker (wall)", &|r| st(r).busiest_ms);
-    line(&mut out, "  average worker (wall)", &|r| st(r).average_ms);
+    line(&mut out, rows, "  after painting: GPU upload, present, next frame", &|r| r.1);
+    let _ = writeln!(out, "\n{:<56} {:>8} {:>8} {:>8}", "3D PICTURE, on a worker thread (ms)", "mean", "median", "p90");
+    line(&mut out, &pics, "whole picture", &|r| st(r).total_ms);
+    if s.gpu {
+        line(&mut out, &pics, "  upload (new scene, textures, opacity)", &|r| st(r).project_ms);
+        line(&mut out, &pics, "  draw on the graphics card + read back", &|r| st(r).raster_ms);
+        line(&mut out, &pics, "  axes", &|r| st(r).axes_ms);
+        return out;
+    }
+    line(&mut out, &pics, "  skip hidden groups, pick simplified, sort near first", &|r| st(r).cull_ms);
+    line(&mut out, &pics, "  edge lines (line styles only)", &|r| st(r).edges_ms);
+    line(&mut out, &pics, "  project + sort triangles into bands", &|r| st(r).project_ms);
+    line(&mut out, &pics, "  output buffers (reused)", &|r| st(r).alloc_ms);
+    line(&mut out, &pics, "  raster stage (wall clock)", &|r| st(r).raster_ms);
+    line(&mut out, &pics, "  axes", &|r| st(r).axes_ms);
+    let _ = writeln!(out, "\n{:<56} {:>8} {:>8} {:>8}", "raster stage, summed over all workers (CPU ms)", "mean", "median", "p90");
+    line(&mut out, &pics, "  clear to background", &|r| st(r).cpu_clear_ms);
+    line(&mut out, &pics, "  triangles (depth test, texture sampling)", &|r| st(r).cpu_tris_ms);
+    line(&mut out, &pics, "  see-through pass", &|r| st(r).cpu_ghost_ms);
+    line(&mut out, &pics, "  edge lines", &|r| st(r).cpu_lines_ms);
+    line(&mut out, &pics, "  downsample + copy out", &|r| st(r).cpu_down_ms);
+    line(&mut out, &pics, "  busiest worker (wall)", &|r| st(r).busiest_ms);
+    line(&mut out, &pics, "  average worker (wall)", &|r| st(r).average_ms);
+    let _ = writeln!(out, "\n{:<56} {:>8} {:>8} {:>8}", "triangles per picture", "mean", "median", "p90");
+    line(&mut out, &pics, "  groups on screen", &|r| st(r).groups_drawn as f32);
+    line(&mut out, &pics, "  of which simplified", &|r| st(r).groups_simplified as f32);
+    line(&mut out, &pics, "  triangles projected", &|r| st(r).tris_projected as f32);
+    line(&mut out, &pics, "  triangles reaching the raster stage", &|r| st(r).tris_kept as f32);
     out
 }
 
@@ -2203,7 +2473,16 @@ fn export(argv: &[String]) -> bool {
     let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, 3, 1.0);
     opts.axes = true;
     opts.opacity = Some(v.opacity.clone());
-    let mut frame = render::render(&v.scene, &[], &v.cam, 1600, 1000, &opts);
+    // `--gpu`: draw it with the graphics card instead (for comparing the two).
+    #[cfg(windows)]
+    let gpu_frame = if argv.iter().any(|a| a == "--gpu") {
+        gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, None).map_err(|e| eprintln!("{e}")).ok()
+    } else {
+        None
+    };
+    #[cfg(not(windows))]
+    let gpu_frame: Option<render::Frame> = None;
+    let mut frame = gpu_frame.unwrap_or_else(|| render::render(&v.scene, &[], &v.cam, 1600, 1000, &opts));
     let marks = OverlayData { measures: arg_measures(argv), ..Default::default() };
     marks.draw(&mut frame.bgra, 1600, 1000, &v.cam, 1.0);
     let kind = dialogs::ImageKind::of(&out).unwrap_or(dialogs::ImageKind::Png);
@@ -2395,7 +2674,7 @@ fn main() {
             }
         } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" {
             args.next();
-        } else if a == "--measure-mode" || a == "--ortho" {
+        } else if a == "--measure-mode" || a == "--ortho" || a == "--cpu" || a == "--gpu" {
         } else {
             file = Some(PathBuf::from(a));
         }

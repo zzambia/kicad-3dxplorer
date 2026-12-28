@@ -93,11 +93,18 @@ pub struct Scene {
     pub radius: f32,
     /// Lines for the drawing styles, found the first time they are needed.
     pub edges: std::sync::OnceLock<Arc<Vec<crate::edges::Edge>>>,
+    /// Triangle groups with bounding boxes and simplified copies, made the
+    /// first time the scene is drawn.
+    pub clusters: std::sync::OnceLock<Arc<crate::cluster::Clusters>>,
 }
 
 impl Scene {
     pub fn edges(&self) -> Arc<Vec<crate::edges::Edge>> {
         self.edges.get_or_init(|| Arc::new(crate::edges::extract(&self.tris, &self.normals))).clone()
+    }
+
+    pub fn clusters(&self) -> Arc<crate::cluster::Clusters> {
+        self.clusters.get_or_init(|| Arc::new(crate::cluster::build(&self.tris))).clone()
     }
 }
 
@@ -177,11 +184,14 @@ pub struct RenderOptions {
     /// Opacity of each component (index = footprint), 0 = hidden, 1 = solid.
     /// None: every component solid.
     pub opacity: Option<Arc<Vec<f32>>>,
+    /// Use the simplified copies of far-away model parts (quick pictures only;
+    /// the difference stays under half a pixel).
+    pub lod: bool,
 }
 
 impl RenderOptions {
     pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
-        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None }
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false }
     }
 }
 
@@ -202,11 +212,20 @@ pub struct Frame {
 /// (so they show how the work inside the parallel raster stage is split).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
+    /// Drawn by the graphics card (gpu.rs) rather than by this file.
+    pub gpu: bool,
     pub threads: usize,
     pub bands: usize,
     /// Triangles in the scene, and pieces that reached the raster stage.
     pub tris_in: usize,
     pub tris_kept: usize,
+    /// Triangle groups: all, drawn (on screen), and drawn simplified.
+    pub groups: usize,
+    pub groups_drawn: usize,
+    pub groups_simplified: usize,
+    /// Triangles actually projected (after skipping groups and simplifying).
+    pub tris_projected: usize,
+    pub cull_ms: f32,
     pub edges_ms: f32,
     pub project_ms: f32,
     pub alloc_ms: f32,
@@ -328,6 +347,47 @@ impl Setup {
             return 1.0;
         }
         self.opacity.as_ref().and_then(|o| o.get(obj as usize - 1).copied()).unwrap_or(1.0).clamp(0.0, 1.0)
+    }
+
+    /// How a group's bounding box looks from the camera: None when every
+    /// triangle inside it would be skipped anyway (off screen, or covering no
+    /// pixel centre). Otherwise its depth, for drawing near groups first, and
+    /// screen pixels per scene unit at its nearest point (None when the box
+    /// crosses the near plane).
+    fn cluster_view(&self, lo: V3, hi: V3) -> Option<(f32, Option<f32>)> {
+        let b = &self.b;
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut zmin = f32::MAX;
+        for i in 0..8 {
+            let p = V3 { x: if i & 1 == 0 { lo.x } else { hi.x }, y: if i & 2 == 0 { lo.y } else { hi.y }, z: if i & 4 == 0 { lo.z } else { hi.z } };
+            let d = p - b.eye;
+            let (vx, vy, vz) = (d.dot(b.right), d.dot(b.up), d.dot(b.fwd));
+            zmin = zmin.min(vz);
+            let (sx, sy) = if self.perspective {
+                if vz < self.near {
+                    let c = (lo + hi) * 0.5 - b.eye;
+                    return Some((c.dot(b.fwd), None));
+                }
+                (self.cx + vx * self.focal / vz, self.cy - vy * self.focal / vz)
+            } else {
+                (self.cx + vx * self.ortho_scale, self.cy - vy * self.ortho_scale)
+            };
+            x0 = x0.min(sx);
+            y0 = y0.min(sy);
+            x1 = x1.max(sx);
+            y1 = y1.max(sy);
+        }
+        // Same rule as for single triangles: which pixel centres can it reach?
+        let minx = ((x0 - 0.5).ceil() as i32).max(0);
+        let maxx = ((x1 - 0.5).floor() as i32).min(self.rw - 1);
+        let miny = ((y0 - 0.5).ceil() as i32).max(0);
+        let maxy = ((y1 - 0.5).floor() as i32).min(self.rh - 1);
+        if minx > maxx || miny > maxy {
+            return None;
+        }
+        let c = (lo + hi) * 0.5 - b.eye;
+        let ppu = if self.perspective { self.focal / zmin.max(self.near) } else { self.ortho_scale };
+        Some((c.dot(b.fwd), Some(ppu)))
     }
 
     /// Project one triangle (with near-plane clipping) and push the visible pieces.
@@ -471,8 +531,45 @@ pub fn tri_normal(t: &Tri) -> V3 {
     (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).norm()
 }
 
+/// Memory kept from one picture to the next, so a frame does not have to ask
+/// the system for tens of megabytes again (and wait for it to be zeroed).
+struct Scratch {
+    /// Groups on screen this frame: (group, simplified level or -1, depth, triangles).
+    vis: Vec<(u32, i8, f32, u32)>,
+    /// Pieces of work of the projection stage: a range of `vis` each.
+    ranges: Vec<(usize, usize)>,
+    /// Projected triangles of each piece, and which of them fall in each band.
+    tasks: Vec<(Vec<STri>, Vec<Vec<u32>>)>,
+    line_bins: Vec<Vec<u32>>,
+}
+
+static SCRATCH: std::sync::Mutex<Scratch> = std::sync::Mutex::new(Scratch { vis: Vec::new(), ranges: Vec::new(), tasks: Vec::new(), line_bins: Vec::new() });
+
+/// One worker thread's band buffers, kept for the life of the thread.
+#[derive(Default)]
+struct BandBuf {
+    color: Vec<u32>,
+    depth: Vec<f32>,
+    ids: Vec<u32>,
+    gcolor: Vec<u32>,
+    gdepth: Vec<f32>,
+    gids: Vec<u32>,
+    galpha: Vec<f32>,
+}
+
+thread_local! {
+    static BAND: std::cell::RefCell<BandBuf> = std::cell::RefCell::new(BandBuf::default());
+}
+
 /// Draw the scene. `details` holds optional sharper patches, one slot per texture.
 pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: usize, h: usize, opts: &RenderOptions) -> Frame {
+    render_into(scene, details, cam, w, h, opts, None)
+}
+
+/// Like `render`, reusing the buffers of an earlier frame that is no longer needed.
+pub fn render_into(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: usize, h: usize, opts: &RenderOptions, reuse: Option<Frame>) -> Frame {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     let t_start = Instant::now();
     let ms = |t: Instant| t.elapsed().as_secs_f32() * 1000.0;
     let mut stats = RenderStats { tris_in: scene.tris.len(), ..Default::default() };
@@ -506,48 +603,119 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
     let lines = if opts.style == RenderStyle::Solid { Vec::new() } else { project_edges(scene, &setup, opts, ss) };
     stats.edges_ms = ms(t);
 
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
-    // Bands are a whole number of output rows so each worker can also downsample its own band.
-    let band = (rh.div_ceil(threads * 3).max(8)).div_ceil(ss) * ss;
+    // The worker threads live in one pool for the whole program.
+    let threads = rayon::current_num_threads().max(1);
+    // Many thin bands, handed out busiest first, so no thread is left with
+    // most of the board while the others wait. Bands are a whole number of
+    // output rows so each worker can also downsample its own band.
+    let band = (rh.div_ceil(threads * 6).max(8)).div_ceil(ss) * ss;
     let nbands = rh.div_ceil(band);
     stats.threads = threads;
     stats.bands = nbands;
 
-    // Stage 1 (parallel): project triangles and sort them into bands.
+    // Kept memory; a second picture drawn at the same time gets its own.
+    let mut guard = SCRATCH.try_lock().ok();
+    let mut own = Scratch { vis: Vec::new(), ranges: Vec::new(), tasks: Vec::new(), line_bins: Vec::new() };
+    let Scratch { vis, ranges, tasks, line_bins } = match guard.as_deref_mut() {
+        Some(s) => s,
+        None => &mut own,
+    };
+
+    // Stage 1: skip groups of triangles that cannot show, choose simplified
+    // copies for far ones, and sort the rest nearest first so hidden pixels
+    // fail the depth test before any texture is sampled.
     let t = Instant::now();
-    let chunk = scene.tris.len().div_ceil(threads).max(1);
-    let parts: Vec<(Vec<STri>, Vec<Vec<u32>>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = scene
-            .tris
-            .chunks(chunk)
-            .enumerate()
-            .map(|(ci, tris)| {
-                let setup = &setup;
-                let normals = &scene.normals;
-                s.spawn(move || {
-                    let mut out = Vec::with_capacity(tris.len() / 2);
-                    for (i, t) in tris.iter().enumerate() {
-                        let n = normals.get(ci * chunk + i).copied().unwrap_or_else(|| tri_normal(t));
-                        setup.push(t, n, &mut out);
+    let cl = scene.clusters();
+    vis.clear();
+    for (ci, c) in cl.list.iter().enumerate() {
+        if setup.alpha_of(c.obj) <= HIDDEN {
+            continue;
+        }
+        let Some((depth, ppu)) = setup.cluster_view(c.min, c.max) else { continue };
+        let mut level = -1i8;
+        if let (true, Some(ppu)) = (opts.lod, ppu) {
+            // Coarsest copy whose merged vertices move less than half a pixel.
+            for (li, &(_, _, cell)) in c.lods.iter().enumerate().rev() {
+                if cell * ppu <= 0.5 {
+                    level = li as i8;
+                    break;
+                }
+            }
+        }
+        let n = if level >= 0 {
+            let (s, e, _) = c.lods[level as usize];
+            e - s
+        } else {
+            c.end - c.start
+        };
+        vis.push((ci as u32, level, depth, n));
+    }
+    vis.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
+    stats.groups = cl.list.len();
+    stats.groups_drawn = vis.len();
+    stats.groups_simplified = vis.iter().filter(|v| v.1 >= 0).count();
+    let total: usize = vis.iter().map(|v| v.3 as usize).sum();
+    stats.tris_projected = total;
+    // Pieces of roughly equal work, in near-to-far order.
+    let target = (total / (threads * 4)).max(2048);
+    ranges.clear();
+    let (mut a, mut acc) = (0usize, 0usize);
+    for (i, v) in vis.iter().enumerate() {
+        acc += v.3 as usize;
+        if acc >= target {
+            ranges.push((a, i + 1));
+            a = i + 1;
+            acc = 0;
+        }
+    }
+    if a < vis.len() {
+        ranges.push((a, vis.len()));
+    }
+    while tasks.len() < ranges.len() {
+        tasks.push((Vec::new(), Vec::new()));
+    }
+    stats.cull_ms = ms(t);
+
+    // Stage 2 (parallel): project the triangles of each piece and sort them into bands.
+    let t = Instant::now();
+    {
+        let (vis, cl, setup) = (&*vis, &cl, &setup);
+        tasks[..ranges.len()].par_iter_mut().zip(ranges.par_iter()).for_each(|((out, bins), &(a, b))| {
+            out.clear();
+            for &(ci, level, _, _) in &vis[a..b] {
+                let c = &cl.list[ci as usize];
+                if level >= 0 {
+                    let (s, e, _) = c.lods[level as usize];
+                    for j in s as usize..e as usize {
+                        setup.push(&cl.lod_tris[j], cl.lod_normals[j], out);
                     }
-                    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
-                    for (i, t) in out.iter().enumerate() {
-                        let b0 = t.bbox[1] as usize / band;
-                        let b1 = (t.bbox[3] as usize / band).min(nbands - 1);
-                        for bin in &mut bins[b0..=b1] {
-                            bin.push(i as u32);
-                        }
+                } else {
+                    for &ti in &cl.order[c.start as usize..c.end as usize] {
+                        let tri = &scene.tris[ti as usize];
+                        let n = scene.normals.get(ti as usize).copied().unwrap_or_else(|| tri_normal(tri));
+                        setup.push(tri, n, out);
                     }
-                    (out, bins)
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+                }
+            }
+            bins.resize_with(nbands, Vec::new);
+            bins.truncate(nbands);
+            bins.iter_mut().for_each(|b| b.clear());
+            for (i, t) in out.iter().enumerate() {
+                let b0 = t.bbox[1] as usize / band;
+                let b1 = (t.bbox[3] as usize / band).min(nbands - 1);
+                for bin in &mut bins[b0..=b1] {
+                    bin.push(i as u32);
+                }
+            }
+        });
+    }
+    let parts = &tasks[..ranges.len()];
     stats.project_ms = ms(t);
     stats.tris_kept = parts.iter().map(|p| p.0.len()).sum();
 
-    let mut line_bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
+    line_bins.resize_with(nbands, Vec::new);
+    line_bins.truncate(nbands);
+    line_bins.iter_mut().for_each(|b| b.clear());
     for (i, l) in lines.iter().enumerate() {
         let b0 = (l.bbox[1].max(0) as usize / band).min(nbands - 1);
         let b1 = (l.bbox[3].max(0) as usize / band).min(nbands - 1);
@@ -564,120 +732,120 @@ pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: u
     };
     let write_color = opts.style != RenderStyle::Wireframe;
 
-    // Stage 2 (parallel): each band clears, rasterizes and downsamples itself.
+    // Output buffers: the earlier frame's, when given. Every pixel is written
+    // below, so they need no clearing.
     let t = Instant::now();
-    let mut bgra = vec![0u8; w * h * 4];
-    let mut out_ids = vec![u32::MAX; w * h];
-    let mut out_depth = vec![f32::NEG_INFINITY; w * h];
+    let (mut bgra, mut out_ids, mut out_depth) = match reuse {
+        Some(f) => (f.bgra, f.ids, f.depth),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    bgra.resize(w * h * 4, 0);
+    out_ids.resize(w * h, u32::MAX);
+    out_depth.resize(w * h, f32::NEG_INFINITY);
     let out_rows = band / ss;
     stats.alloc_ms = ms(t);
+
+    // Stage 3 (parallel): each band clears, rasterizes and downsamples itself.
     let t = Instant::now();
-    // Per-thread time of each step, in microseconds: [clear, tris, ghost, lines, down, total].
-    let cpu: Vec<[u64; 6]>;
+    // Time of each step summed over the workers, in microseconds:
+    // clear, triangles, see-through, lines, downsample.
+    let cpu: [AtomicU64; 5] = Default::default();
+    let busy: Vec<AtomicU64> = (0..threads + 1).map(|_| AtomicU64::new(0)).collect();
     {
-        let parts = &parts;
         let textures = &scene.textures;
         let details: Vec<Option<&Detail>> = (0..textures.len()).map(|i| details.get(i).and_then(|d| d.as_deref())).collect();
         let details = &details;
-        let next = std::sync::atomic::AtomicUsize::new(0);
         let jobs: Vec<std::sync::Mutex<Option<(&mut [u8], &mut [u32], &mut [f32])>>> = bgra
             .chunks_mut(out_rows * w * 4)
             .zip(out_ids.chunks_mut(out_rows * w))
             .zip(out_depth.chunks_mut(out_rows * w))
             .map(|((a, b), c)| std::sync::Mutex::new(Some((a, b, c))))
             .collect();
-        let (lines, line_bins, line_ctx) = (&lines, &line_bins, &line_ctx);
-        let jobs = &jobs;
-        cpu = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..threads.min(nbands)).map(|_| {
-                let next = &next;
-                s.spawn(move || {
-                    let us = |t: Instant| t.elapsed().as_micros() as u64;
-                    let mut tm = [0u64; 6];
-                    let t_thread = Instant::now();
-                    let mut color: Vec<u32> = Vec::new();
-                    let mut depth: Vec<f32> = Vec::new();
-                    let mut ids: Vec<u32> = Vec::new();
-                    let (mut gcolor, mut gdepth, mut gids, mut galpha): (Vec<u32>, Vec<f32>, Vec<u32>, Vec<f32>) = Default::default();
-                    loop {
-                        let bi = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if bi >= nbands {
-                            break;
-                        }
-                        let Some((out_px, out_id, out_dp)) = jobs[bi].lock().unwrap().take() else { continue };
-                        let t = Instant::now();
-                        let y0 = bi * band;
-                        let rows = band.min(rh - y0);
-                        let n = rows * rw;
-                        color.clear();
-                        depth.clear();
-                        ids.clear();
-                        depth.resize(n, f32::NEG_INFINITY);
-                        ids.resize(n, u32::MAX);
-                        color.reserve(n);
-                        for j in 0..rows {
-                            let t = (y0 + j) as f32 / (rh.max(2) - 1) as f32;
-                            let px = pack([
-                                opts.bg_top[0] * (1.0 - t) + opts.bg_bottom[0] * t,
-                                opts.bg_top[1] * (1.0 - t) + opts.bg_bottom[1] * t,
-                                opts.bg_top[2] * (1.0 - t) + opts.bg_bottom[2] * t,
-                            ]);
-                            color.extend(std::iter::repeat_n(px, rw));
-                        }
-                        tm[0] += us(t);
-                        let t = Instant::now();
-                        for (stris, bins) in parts {
-                            raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut color, &mut depth, &mut ids, write_color, None);
-                        }
-                        tm[1] += us(t);
-                        let t = Instant::now();
-                        if ghosts {
-                            // See-through components: keep only their nearest surface in
-                            // front of the solid picture, then blend it over by its opacity.
-                            gcolor.clear();
-                            gcolor.resize(n, 0);
-                            gdepth.clear();
-                            gdepth.resize(n, f32::NEG_INFINITY);
-                            gids.clear();
-                            gids.resize(n, u32::MAX);
-                            galpha.clear();
-                            galpha.resize(n, 0.0);
-                            for (stris, bins) in parts {
-                                raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut gcolor, &mut gdepth, &mut gids, true, Some((&depth, &mut galpha)));
-                            }
-                            for i in 0..n {
-                                if gdepth[i].is_finite() {
-                                    color[i] = blend(color[i], gcolor[i], galpha[i]);
-                                    if galpha[i] >= 0.5 {
-                                        ids[i] = gids[i];
-                                    }
-                                }
-                            }
-                        }
-                        tm[2] += us(t);
-                        let t = Instant::now();
-                        raster_lines(lines, &line_bins[bi], line_ctx, rw, y0, rows, &mut color, &depth);
-                        tm[3] += us(t);
-                        let t = Instant::now();
-                        downsample(&color, &ids, &depth, rw, rows, ss, w, out_px, out_id, out_dp);
-                        tm[4] += us(t);
+        // Busiest bands first.
+        let mut order: Vec<(usize, usize)> = (0..nbands)
+            .map(|bi| (bi, parts.iter().map(|p| p.1[bi].len()).sum::<usize>() + line_bins[bi].len() * 4))
+            .collect();
+        order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        let (lines, line_bins, line_ctx, jobs, cpu, busy) = (&lines, &*line_bins, &line_ctx, &jobs, &cpu, &busy);
+        order.par_iter().with_max_len(1).for_each(|&(bi, _)| {
+            let Some((out_px, out_id, out_dp)) = jobs[bi].lock().unwrap().take() else { return };
+            let us = |t: Instant| t.elapsed().as_micros() as u64;
+            let t_band = Instant::now();
+            BAND.with(|cell| {
+                let mut bb = cell.borrow_mut();
+                let BandBuf { color, depth, ids, gcolor, gdepth, gids, galpha } = &mut *bb;
+                let t = Instant::now();
+                let y0 = bi * band;
+                let rows = band.min(rh - y0);
+                let n = rows * rw;
+                color.clear();
+                depth.clear();
+                ids.clear();
+                depth.resize(n, f32::NEG_INFINITY);
+                ids.resize(n, u32::MAX);
+                color.reserve(n);
+                for j in 0..rows {
+                    let t = (y0 + j) as f32 / (rh.max(2) - 1) as f32;
+                    let px = pack([
+                        opts.bg_top[0] * (1.0 - t) + opts.bg_bottom[0] * t,
+                        opts.bg_top[1] * (1.0 - t) + opts.bg_bottom[1] * t,
+                        opts.bg_top[2] * (1.0 - t) + opts.bg_bottom[2] * t,
+                    ]);
+                    color.extend(std::iter::repeat_n(px, rw));
+                }
+                cpu[0].fetch_add(us(t), Relaxed);
+                let t = Instant::now();
+                for (stris, bins) in parts {
+                    raster_band(stris, &bins[bi], textures, details, rw, y0, rows, color, depth, ids, write_color, None);
+                }
+                cpu[1].fetch_add(us(t), Relaxed);
+                let t = Instant::now();
+                if ghosts {
+                    // See-through components: keep only their nearest surface in
+                    // front of the solid picture, then blend it over by its opacity.
+                    gcolor.clear();
+                    gcolor.resize(n, 0);
+                    gdepth.clear();
+                    gdepth.resize(n, f32::NEG_INFINITY);
+                    gids.clear();
+                    gids.resize(n, u32::MAX);
+                    galpha.clear();
+                    galpha.resize(n, 0.0);
+                    for (stris, bins) in parts {
+                        raster_band(stris, &bins[bi], textures, details, rw, y0, rows, gcolor, gdepth, gids, true, Some((depth, galpha)));
                     }
-                    tm[5] = us(t_thread);
-                    tm
-                })
-            }).collect();
-            hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                    for i in 0..n {
+                        if gdepth[i].is_finite() {
+                            color[i] = blend(color[i], gcolor[i], galpha[i]);
+                            if galpha[i] >= 0.5 {
+                                ids[i] = gids[i];
+                            }
+                        }
+                    }
+                }
+                cpu[2].fetch_add(us(t), Relaxed);
+                let t = Instant::now();
+                raster_lines(lines, &line_bins[bi], line_ctx, rw, y0, rows, color, depth);
+                cpu[3].fetch_add(us(t), Relaxed);
+                let t = Instant::now();
+                downsample(color, ids, depth, rw, rows, ss, w, out_px, out_id, out_dp);
+                cpu[4].fetch_add(us(t), Relaxed);
+            });
+            let k = rayon::current_thread_index().unwrap_or(threads).min(threads);
+            busy[k].fetch_add(us(t_band), Relaxed);
         });
     }
     stats.raster_ms = ms(t);
-    let sum = |k: usize| cpu.iter().map(|c| c[k]).sum::<u64>() as f32 / 1000.0;
+    let sum = |k: usize| cpu[k].load(Relaxed) as f32 / 1000.0;
     stats.cpu_clear_ms = sum(0);
     stats.cpu_tris_ms = sum(1);
     stats.cpu_ghost_ms = sum(2);
     stats.cpu_lines_ms = sum(3);
     stats.cpu_down_ms = sum(4);
-    stats.busiest_ms = cpu.iter().map(|c| c[5]).max().unwrap_or(0) as f32 / 1000.0;
-    stats.average_ms = sum(5) / cpu.len().max(1) as f32;
+    let busy: Vec<u64> = busy.iter().map(|b| b.load(Relaxed)).filter(|&b| b > 0).collect();
+    stats.busiest_ms = busy.iter().max().copied().unwrap_or(0) as f32 / 1000.0;
+    stats.average_ms = busy.iter().sum::<u64>() as f32 / 1000.0 / busy.len().max(1) as f32;
+    drop(guard);
 
     let t = Instant::now();
     if opts.axes {
@@ -709,16 +877,17 @@ struct LineCtx {
 
 /// Pick the edges this view shows and project them.
 fn project_edges(scene: &Scene, setup: &Setup, opts: &RenderOptions, ss: usize) -> Vec<SLine> {
+    use rayon::prelude::*;
     let edges = scene.edges();
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
-    let chunk = edges.len().div_ceil(threads).max(1);
+    let threads = rayon::current_num_threads().max(1);
+    let chunk = edges.len().div_ceil(threads * 2).max(1);
     let pad = (opts.line_width * ss as f32).ceil() as i32 + 1;
     let b = &setup.b;
-    let parts: Vec<Vec<SLine>> = std::thread::scope(|s| {
-        let hs: Vec<_> = edges
-            .chunks(chunk)
+    let parts: Vec<Vec<SLine>> = {
+        edges
+            .par_chunks(chunk)
             .map(|es| {
-                s.spawn(move || {
+                {
                     let mut out = Vec::new();
                     for e in es {
                         let alpha = setup.alpha_of(e.obj);
@@ -768,11 +937,10 @@ fn project_edges(scene: &Scene, setup: &Setup, opts: &RenderOptions, ss: usize) 
                         out.push(SLine { x: [x0, x1], y: [y0, y1], k: [k0, k1], bbox, alpha });
                     }
                     out
-                })
+                }
             })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-    });
+            .collect()
+    };
     parts.into_iter().flatten().collect()
 }
 
@@ -829,20 +997,21 @@ fn raster_lines(lines: &[SLine], list: &[u32], c: &LineCtx, rw: usize, y0: usize
 
 #[allow(clippy::too_many_arguments)]
 fn downsample(color: &[u32], ids: &[u32], depth: &[f32], rw: usize, rows: usize, ss: usize, w: usize, out: &mut [u8], out_ids: &mut [u32], out_depth: &mut [f32]) {
+    if ss == 1 {
+        // Straight copy, row by row (the compiler turns these into wide copies).
+        let n = rows * w;
+        out_ids[..n].copy_from_slice(&ids[..n]);
+        out_depth[..n].copy_from_slice(&depth[..n]);
+        for (o, &p) in out[..n * 4].chunks_exact_mut(4).zip(&color[..n]) {
+            // p is 0x00BBGGRR; the picture wants bytes B, G, R, 255.
+            o.copy_from_slice(&((p.swap_bytes() >> 8) | 0xff00_0000).to_le_bytes());
+        }
+        return;
+    }
     let inv = 1.0 / (ss * ss) as f32;
     for y in 0..rows / ss {
         for x in 0..w {
             let o = (y * w + x) * 4;
-            if ss == 1 {
-                let p = color[y * rw + x];
-                out[o] = ((p >> 16) & 0xff) as u8;
-                out[o + 1] = ((p >> 8) & 0xff) as u8;
-                out[o + 2] = (p & 0xff) as u8;
-                out[o + 3] = 255;
-                out_ids[y * w + x] = ids[y * rw + x];
-                out_depth[y * w + x] = depth[y * rw + x];
-                continue;
-            }
             let mut acc = [0u32; 3];
             for sy in 0..ss {
                 let row = (y * ss + sy) * rw + x * ss;
@@ -992,7 +1161,7 @@ fn raster_band(
     }
 }
 
-fn draw_axes(bgra: &mut [u8], w: usize, h: usize, b: &Basis) {
+pub fn draw_axes(bgra: &mut [u8], w: usize, h: usize, b: &Basis) {
     let origin = (46.0f32, h as f32 - 46.0);
     let len = 30.0f32;
     let axes = [
