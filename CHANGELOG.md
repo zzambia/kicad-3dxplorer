@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.5.2 — 2026-12-28
+
+### Added
+- GitHub automation: pushing a version tag (`vMAJOR.MINOR.PATCH`) builds the
+  program for Windows x64 and ARM64, checks that the tag matches the version
+  in `Cargo.toml`, draws the sample board as a quick test, and publishes a
+  GitHub release with both zip files, their checksums, and that version's
+  notes from this changelog. It can also be run by hand for an existing tag.
+
 ## 0.5.1 — 2026-12-28
 
 ### Fixed

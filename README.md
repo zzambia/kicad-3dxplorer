@@ -156,13 +156,39 @@ on Windows.
 | `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
+| `tools/release_notes.py` | Checks a tag against `Cargo.toml` and prints its changelog section (used by the release workflow) |
+| `.github/workflows/release.yml` | Builds and publishes a release for every version tag |
 | `build.rs` | Puts the icon and version information into the Windows `.exe` |
 
-## Versioning
+## Versioning and releases
 
 The project follows [Semantic Versioning](https://semver.org/). Each release
 is tagged in Git as `vMAJOR.MINOR.PATCH`, and the changes are listed in
 [`CHANGELOG.md`](CHANGELOG.md).
+
+Pushing a tag starts the **Release** workflow
+([`.github/workflows/release.yml`](.github/workflows/release.yml)) on GitHub:
+
+1. it checks that the tag matches `version` in `Cargo.toml` (and stops if not);
+2. it builds the program for Windows x64 and Windows ARM64;
+3. it draws the sample board with the x64 build as a quick test;
+4. it publishes a GitHub release named after the version, with one zip per
+   platform (the program, this README, the changelog and the translation
+   files), a `SHA256SUMS.txt` file, and that version's changelog section as
+   the release notes.
+
+To make a release:
+
+```sh
+# after setting the version in Cargo.toml and adding its CHANGELOG section
+git commit -am "Version 0.5.2"
+git tag -a v0.5.2 -m "KiCad 3Dxplorer 0.5.2"
+git push --follow-tags
+```
+
+A release can be rebuilt from **Actions → Release → Run workflow** with an
+existing tag. Tags with a suffix (for example `v0.6.0-beta.1`) are published
+as pre-releases.
 
 ## Libraries
 

@@ -1,0 +1,121 @@
+# Builds KiCad 3Dxplorer for Windows (x64 and ARM64) and publishes a GitHub
+# release whenever a version tag (vMAJOR.MINOR.PATCH) is pushed.
+# It can also be started by hand (Actions → Release → Run workflow) for an
+# existing tag, to rebuild that release.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release, e.g. v0.5.1"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Check the tag matches the version in Cargo.toml
+        shell: bash
+        run: python tools/release_notes.py --check "$TAG"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # The x64 runner can run its own build: draw the sample board without a
+      # window, as a quick check that the program works.
+      - name: Smoke test
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: |
+          exe="target/${{ matrix.target }}/release/kicad-3dxplorer.exe"
+          "$exe" --export - smoke.png
+          test -s smoke.png
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "kicad-3dxplorer-$env:TAG-windows-${{ matrix.arch }}"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/kicad-3dxplorer.exe" $dir
+          Copy-Item README.md, CHANGELOG.md $dir
+          Copy-Item -Recurse locales "$dir/locales"
+          Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.zip > SHA256SUMS.txt
+
+      - name: Release notes from CHANGELOG.md
+        run: python3 tools/release_notes.py "$TAG" > notes.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          prerelease=""
+          case "$version" in *-*) prerelease="--prerelease" ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "KiCad 3Dxplorer $version" --notes-file notes.md --verify-tag $prerelease
+          fi
