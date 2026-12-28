@@ -354,15 +354,15 @@ pub enum MaskColor {
 
 impl MaskColor {
     pub const ALL: [MaskColor; 6] = [MaskColor::Green, MaskColor::Red, MaskColor::Blue, MaskColor::Black, MaskColor::White, MaskColor::Purple];
-    pub fn label(self) -> &'static str {
-        match self {
-            MaskColor::Green => "Verde",
-            MaskColor::Red => "Rosso",
-            MaskColor::Blue => "Blu",
-            MaskColor::Black => "Nero",
-            MaskColor::White => "Bianco",
-            MaskColor::Purple => "Viola",
-        }
+    pub fn label(self) -> String {
+        crate::t!(match self {
+            MaskColor::Green => "mask-green",
+            MaskColor::Red => "mask-red",
+            MaskColor::Blue => "mask-blue",
+            MaskColor::Black => "mask-black",
+            MaskColor::White => "mask-white",
+            MaskColor::Purple => "mask-purple",
+        })
     }
     /// (mask over substrate, mask over copper)
     pub fn rgb(self) -> ([u8; 3], [u8; 3]) {

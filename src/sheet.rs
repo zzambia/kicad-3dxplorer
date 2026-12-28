@@ -163,7 +163,7 @@ pub fn compose(job: &SheetJob) -> Sheet {
     let (w, h) = (mm(PAGE_W).round() as usize, mm(PAGE_H).round() as usize);
     let mut bgra = vec![255u8; w * h * 4];
     let black: [u8; 3] = [20, 20, 24];
-    let mut scale_label = "N.D.".to_string();
+    let mut scale_label = crate::t!("sheet-not-available");
     let (x0, y0, x1, y1) = (MARGIN, MARGIN, PAGE_W - MARGIN, PAGE_H - MARGIN);
     let mut captions: Vec<(String, f32, f32)> = Vec::new();
     let mut dims: Vec<((f32, f32), (f32, f32), f32, String)> = Vec::new();
@@ -178,7 +178,7 @@ pub fn compose(job: &SheetJob) -> Sheet {
                 let real_h = 2.0 * job.cam.dist * half;
                 scale_label = format!("~{}", scale_text(rect.3 / real_h));
             }
-            captions.push((format!("VISTA {}", style_name(job.style)), x0 + 4.0, y1 - BLOCK_H - 2.5));
+            captions.push((crate::t!("sheet-current-caption", style = job.style.label()), x0 + 4.0, y1 - BLOCK_H - 2.5));
         }
         SheetLayout::FourViews => {
             let (lo, hi) = scene_bounds(&job.scene);
@@ -194,14 +194,14 @@ pub fn compose(job: &SheetJob) -> Sheet {
             let s = standard_scale(room(top_cell, dx, dy).min(room(front_cell, dx, dz)).min(room(side_cell, dy, dz)));
             scale_label = scale_text(s);
             let views = [
-                (top_cell, -90.0f32, 90.0f32, "VISTA DALL'ALTO"),
-                (front_cell, -90.0, 0.0, "VISTA FRONTALE"),
-                (side_cell, 0.0, 0.0, "VISTA LATERALE DESTRA"),
+                (top_cell, -90.0f32, 90.0f32, crate::t!("sheet-view-top")),
+                (front_cell, -90.0, 0.0, crate::t!("sheet-view-front")),
+                (side_cell, 0.0, 0.0, crate::t!("sheet-view-right")),
             ];
             for (i, (cell, yaw, pitch, name)) in views.into_iter().enumerate() {
                 let cam = ortho_cam(c, yaw, pitch, s, cell.3);
                 let (pw, ph, ox, oy) = place_view(&mut bgra, w, job, &cam, cell, true);
-                captions.push((format!("{name}  (SCALA {})", scale_text(s)), cell.0 + 3.0, cell.1 + cell.3 - 3.0));
+                captions.push((crate::t!("sheet-scale-caption", view = name, scale = scale_text(s)), cell.0 + 3.0, cell.1 + cell.3 - 3.0));
                 let at = |p: V3| render::project(&cam, pw, ph, p).map(|q| (q.0 + ox, q.1 + oy));
                 let t = job.info.thickness;
                 let (bmin, bmax) = (job.info.board_min, job.info.board_max);
@@ -231,7 +231,7 @@ pub fn compose(job: &SheetJob) -> Sheet {
             let fit = (iso_cell.2.min(iso_cell.3) - 16.0) / (2.0 * r);
             let cam = ortho_cam(c, -118.0, 32.0, fit, iso_cell.3);
             place_view(&mut bgra, w, job, &cam, iso_cell, false);
-            captions.push(("VISTA 3D (NON IN SCALA)".to_string(), iso_cell.0 + 3.0, iso_cell.1 + iso_cell.3 - 3.0));
+            captions.push((crate::t!("sheet-view-3d"), iso_cell.0 + 3.0, iso_cell.1 + iso_cell.3 - 3.0));
             // Thin lines between the views.
             let mut cv = Canvas::new(&mut bgra, w, h);
             let lw = mm(0.18);
@@ -246,7 +246,7 @@ pub fn compose(job: &SheetJob) -> Sheet {
         draw_dimension(&mut cv, *a, *b, *off, text, mm(2.5), mm(0.2), black);
     }
     for (text, x, y) in &captions {
-        cv.text(text, (mm(*x), mm(*y)), mm(2.5), -1, 1, 0.0, black);
+        cv.text(&text.to_uppercase(), (mm(*x), mm(*y)), mm(2.5), -1, 1, 0.0, black);
     }
     // Border.
     cv.stroke_rect(mm(x0), mm(y0), mm(x1), mm(y1), mm(0.5), black);
@@ -262,15 +262,6 @@ pub fn compose(job: &SheetJob) -> Sheet {
     }
     title_block(&mut cv, job, &scale_label, black);
     Sheet { w, h, bgra }
-}
-
-fn style_name(s: RenderStyle) -> &'static str {
-    match s {
-        RenderStyle::Solid => "SOLIDA",
-        RenderStyle::SolidEdges => "SOLIDA CON SPIGOLI",
-        RenderStyle::HiddenLine => "A LINEE NASCOSTE",
-        RenderStyle::Wireframe => "WIREFRAME",
-    }
 }
 
 /// The title block in the lower right corner.
@@ -289,26 +280,28 @@ fn title_block(cv: &mut Canvas, job: &SheetJob, scale: &str, ink: [u8; 3]) {
     }
     // Cells: (row, x from, x to, label, value, value height)
     let title = if info.title.is_empty() { info.file.clone() } else { info.title.clone() };
-    let cells: Vec<(usize, f32, f32, &str, String, f32)> = vec![
-        (0, 0.0, 100.0, "TITOLO", title, 3.6),
-        (0, 100.0, 130.0, "REVISIONE", if info.rev.is_empty() { "-".into() } else { info.rev.clone() }, 3.2),
-        (1, 0.0, 100.0, "FILE", info.file.clone(), 2.6),
-        (1, 100.0, 130.0, "DATA", info.date.clone(), 2.6),
-        (2, 0.0, 100.0, "AZIENDA / NOTE", if info.company.is_empty() { info.comment.clone() } else { info.company.clone() }, 2.6),
-        (2, 100.0, 130.0, "STILE", style_name(job.style).trim_start_matches("A ").to_string(), 2.0),
-        (3, 0.0, 32.5, "SCALA", scale.to_string(), 2.8),
-        (3, 32.5, 65.0, "UNITA'", "mm".into(), 2.8),
-        (3, 65.0, 97.5, "FORMATO", "A4".into(), 2.8),
-        (3, 97.5, 130.0, "FOGLIO", "1 / 1".into(), 2.8),
+    let cells: Vec<(usize, f32, f32, String, String, f32)> = vec![
+        (0, 0.0, 100.0, crate::t!("cart-title"), title, 3.6),
+        (0, 100.0, 130.0, crate::t!("cart-revision"), if info.rev.is_empty() { "-".into() } else { info.rev.clone() }, 3.2),
+        (1, 0.0, 100.0, crate::t!("cart-file"), info.file.clone(), 2.6),
+        (1, 100.0, 130.0, crate::t!("cart-date"), info.date.clone(), 2.6),
+        (2, 0.0, 100.0, crate::t!("cart-company"), if info.company.is_empty() { info.comment.clone() } else { info.company.clone() }, 2.6),
+        (2, 100.0, 130.0, crate::t!("cart-style"), job.style.label(), 2.0),
+        (3, 0.0, 32.5, crate::t!("cart-scale"), scale.to_string(), 2.8),
+        (3, 32.5, 65.0, crate::t!("cart-units"), "mm".into(), 2.8),
+        (3, 65.0, 97.5, crate::t!("cart-format"), "A4".into(), 2.8),
+        (3, 97.5, 130.0, crate::t!("cart-sheet"), "1 / 1".into(), 2.8),
     ];
     for (r, xa, xb, label, value, vh) in cells {
         // The drawing font has capitals only (and "m" for millimetres).
-        let value = if label == "UNITA'" { value } else { value.to_uppercase() };
+        let units = r == 3 && xa > 30.0 && xa < 40.0;
+        let value = if units { value } else { value.to_uppercase() };
+        let label = label.to_uppercase();
         let y = by0 + row * r as f32;
         if xa > 0.0 {
             cv.line((mm(bx0 + xa), mm(y)), (mm(bx0 + xa), mm(y + row)), thin, ink);
         }
-        cv.text(label, (mm(bx0 + xa + 1.2), mm(y + 1.2)), mm(1.5), -1, -1, 0.0, [90, 90, 96]);
+        cv.text(&label, (mm(bx0 + xa + 1.2), mm(y + 1.2)), mm(1.5), -1, -1, 0.0, [90, 90, 96]);
         // Shrink long values to fit their cell.
         let room = mm(xb - xa - 2.4);
         let mut hgt = mm(vh);
@@ -319,7 +312,7 @@ fn title_block(cv: &mut Canvas, job: &SheetJob, scale: &str, ink: [u8; 3]) {
         cv.text(&value, (mm(bx0 + xa + 1.2), mm(y + row - 1.4)), hgt, -1, 1, 0.0, ink);
     }
     // Who drew it, just above the block.
-    cv.text("DISEGNATO CON KICAD 3DXPLORER", (mm(bx1 - 1.5), mm(by0 - 1.5)), mm(1.6), 1, 1, 0.0, [110, 110, 116]);
+    cv.text(&crate::t!("sheet-drawn-with").to_uppercase(), (mm(bx1 - 1.5), mm(by0 - 1.5)), mm(1.6), 1, 1, 0.0, [110, 110, 116]);
 }
 
 /// Save a sheet: PDF (A4 page with the picture), PNG or JPEG.
@@ -328,7 +321,7 @@ pub fn save(sheet: Sheet, path: &std::path::Path, kind: crate::dialogs::ImageKin
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    let img = image::RgbaImage::from_raw(sheet.w as u32, sheet.h as u32, rgba).ok_or("immagine non valida")?;
+    let img = image::RgbaImage::from_raw(sheet.w as u32, sheet.h as u32, rgba).ok_or_else(|| crate::t!("error-bad-image"))?;
     match kind {
         crate::dialogs::ImageKind::Png => img.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string()),
         crate::dialogs::ImageKind::Jpeg | crate::dialogs::ImageKind::Pdf => {

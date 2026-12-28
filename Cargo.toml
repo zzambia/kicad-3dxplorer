@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: visualizzatore 3D di schede KiCad scritto in Rust con GPUI-Kit"
 
@@ -9,11 +9,14 @@ name = "kicad-3dxplorer"
 path = "src/main.rs"
 
 [dependencies]
+fluent-bundle = "0.16"
 # GPUI-Kit: GPUI + GPUI Component + icone. `test-support` abilita la cattura
 # dell'immagine della finestra usata dall'opzione --screenshot.
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
+sys-locale = "0.3"
+unic-langid = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_System_Com"] }

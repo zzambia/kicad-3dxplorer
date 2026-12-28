@@ -61,7 +61,7 @@ mod win {
     }
 
     /// Filter text: pairs of (label, patterns) separated by NULs, ending in two NULs.
-    fn filter(pairs: &[(&str, &str)]) -> Vec<u16> {
+    fn filter(pairs: &[(String, &str)]) -> Vec<u16> {
         let mut v = Vec::new();
         for (label, pat) in pairs {
             v.extend(label.encode_utf16());
@@ -73,7 +73,7 @@ mod win {
         v
     }
 
-    pub fn run(owner: isize, save: bool, title: &str, pairs: &[(&str, &str)], def_ext: &str, initial: Option<&Path>, name: &str) -> Option<(PathBuf, u32)> {
+    pub fn run(owner: isize, save: bool, title: &str, pairs: &[(String, &str)], def_ext: &str, initial: Option<&Path>, name: &str) -> Option<(PathBuf, u32)> {
         unsafe {
             CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         }
@@ -111,18 +111,18 @@ mod win {
 #[cfg(windows)]
 pub fn open_board(owner: isize, initial: Option<&Path>) -> Option<PathBuf> {
     let pairs = [
-        ("Schede e progetti KiCad (*.kicad_pcb, *.kicad_pro)", "*.kicad_pcb;*.kicad_pro"),
-        ("Schede KiCad (*.kicad_pcb)", "*.kicad_pcb"),
-        ("Progetti KiCad (*.kicad_pro)", "*.kicad_pro"),
+        (crate::t!("dlg-filter-both"), "*.kicad_pcb;*.kicad_pro"),
+        (crate::t!("dlg-filter-pcb"), "*.kicad_pcb"),
+        (crate::t!("dlg-filter-pro"), "*.kicad_pro"),
     ];
-    win::run(owner, false, "Apri scheda KiCad", &pairs, "kicad_pcb", initial, "").map(|(p, _)| p)
+    win::run(owner, false, &crate::t!("dlg-open-title"), &pairs, "kicad_pcb", initial, "").map(|(p, _)| p)
 }
 
 /// Ask where to save a picture of the view; the extension follows the chosen type.
 #[cfg(windows)]
 pub fn save_image(owner: isize, initial: Option<&Path>, name: &str) -> Option<(PathBuf, ImageKind)> {
-    let pairs = [("Immagine PNG (*.png)", "*.png"), ("Immagine JPEG (*.jpg)", "*.jpg;*.jpeg")];
-    let (mut path, idx) = win::run(owner, true, "Salva immagine della vista", &pairs, "png", initial, name)?;
+    let pairs = [(crate::t!("dlg-filter-png"), "*.png"), (crate::t!("dlg-filter-jpg"), "*.jpg;*.jpeg")];
+    let (mut path, idx) = win::run(owner, true, &crate::t!("dlg-save-image-title"), &pairs, "png", initial, name)?;
     let kind = match ImageKind::of(&path).filter(|k| *k != ImageKind::Pdf) {
         Some(k) => k,
         None => {
@@ -139,8 +139,8 @@ pub fn save_image(owner: isize, initial: Option<&Path>, name: &str) -> Option<(P
 /// Ask where to save an A4 drawing sheet: PDF, PNG or JPEG.
 #[cfg(windows)]
 pub fn save_sheet(owner: isize, initial: Option<&Path>, name: &str) -> Option<(PathBuf, ImageKind)> {
-    let pairs = [("Documento PDF (*.pdf)", "*.pdf"), ("Immagine PNG (*.png)", "*.png"), ("Immagine JPEG (*.jpg)", "*.jpg;*.jpeg")];
-    let (path, idx) = win::run(owner, true, "Esporta tavola A4", &pairs, "pdf", initial, name)?;
+    let pairs = [(crate::t!("dlg-filter-pdf"), "*.pdf"), (crate::t!("dlg-filter-png"), "*.png"), (crate::t!("dlg-filter-jpg"), "*.jpg;*.jpeg")];
+    let (path, idx) = win::run(owner, true, &crate::t!("dlg-sheet-title"), &pairs, "pdf", initial, name)?;
     match ImageKind::of(&path) {
         Some(k) => Some((path, k)),
         None => {

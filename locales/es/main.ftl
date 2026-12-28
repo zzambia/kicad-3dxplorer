@@ -1,0 +1,197 @@
+# KiCad 3Dxplorer — Español
+
+## General
+
+sample-board-name = Placa de ejemplo
+default-stem = placa
+file-view-name = { $stem }-vista-3d.png
+file-sheet-name = { $stem }-lamina-A4.pdf
+error-open = No se puede abrir { $name }: { $error }
+error-board = { $name }: { $error }
+error-not-kicad = no es un archivo de placa KiCad (se encontró '{ $kind }')
+error-bad-image = imagen no válida
+error-pdf-use-sheet = para el PDF, usa la exportación de la lámina A4
+notice-image-saved = Imagen guardada: { $file } ({ $w }×{ $h })
+notice-save-failed = No se pudo guardar: { $error }
+notice-sheet-preparing = Preparando la lámina A4…
+notice-sheet-saved = Lámina A4 guardada: { $file }
+
+## Vistas
+
+preset-iso = 3D
+preset-top = Superior
+preset-bottom = Inferior
+preset-front = Frontal
+preset-back = Posterior
+preset-left = Izquierda
+preset-right = Derecha
+
+## Estilos de dibujo
+
+style-solid = Sólido
+style-solid-edges = Sólido con aristas
+style-hidden-line = Líneas ocultas
+style-wireframe = Alámbrico
+
+## Colores de la máscara
+
+mask-green = Verde
+mask-red = Rojo
+mask-blue = Azul
+mask-black = Negro
+mask-white = Blanco
+mask-purple = Morado
+
+## Caras de la placa
+
+side-top = Superior
+side-bottom = Inferior
+
+## Menús
+
+menu-file = Archivo
+menu-view = Ver
+menu-look = Apariencia
+menu-help = Ayuda
+file-open = Abrir placa o proyecto…
+file-reload = Recargar
+file-sample = Abrir placa de ejemplo
+file-save-image = Guardar imagen de la vista…
+file-save-image-2x = Guardar imagen en alta resolución (2×)…
+file-sheet-header = Lámina A4 con cajetín (PDF, PNG o JPG)
+file-sheet-current = Exportar lámina A4: vista actual…
+file-sheet-four = Exportar lámina A4: cuatro vistas a escala…
+file-quit = Salir
+view-fit = Ajustar a la ventana
+view-perspective = Perspectiva
+view-axes = Mostrar ejes
+view-style-header = Estilo de dibujo
+view-measures-header = Medidas
+measure-mode = Modo medición
+measure-snap-menu = Ajustar a pads y aristas
+measure-clear-all-menu = Borrar todas las medidas
+look-theme = Tema
+theme-system = Como el sistema
+theme-light = Claro
+theme-dark = Oscuro
+look-bg = Fondo de la vista 3D
+bg-auto = Sigue el tema
+look-language = Idioma
+language-system = Como el sistema ({ $name })
+help-mouse = Controles del ratón
+help-left = Botón izquierdo: girar la placa
+help-right = Botón derecho o Mayús: desplazar
+help-wheel = Rueda: acercar / alejar
+help-double = Doble clic: centrar en un componente
+help-measure-click = Clic: primer punto, luego segundo punto
+help-measure-cancel = Botón derecho: cancelar el punto iniciado
+
+## Barra de herramientas
+
+tb-open = Abrir…
+tb-open-tip = Abrir una placa (.kicad_pcb) o un proyecto (.kicad_pro)
+tb-reload-tip = Recargar la placa desde su archivo
+tb-save = Guardar imagen
+tb-save-tip = Guardar la vista actual como PNG o JPG
+tb-fit = Ajustar
+tb-fit-tip = Mostrar toda la placa
+tb-style-tip = Estilo de dibujo: sólido, con aristas, líneas ocultas o alámbrico
+tb-measure = Medir
+tb-measure-tip = Haz clic en dos puntos de la placa para medir su distancia
+tb-sheet = Lámina A4
+tb-sheet-tip = Exportar una hoja A4 con cajetín (PDF, PNG o JPG)
+tb-sheet-current = Vista actual…
+tb-sheet-four = Cuatro vistas a escala…
+
+## Barra lateral
+
+sec-view = Ver
+sec-mask = Color de la máscara
+sec-board = Placa
+sec-measures = Medidas ({ $n })
+sec-components = Componentes ({ $n })
+sw-components = Componentes
+sw-smd = Componentes SMD
+sw-tht = Componentes de inserción
+sw-models = Modelos 3D (STEP / WRL)
+sw-silk = Serigrafía
+sw-mask = Máscara de soldadura
+sw-copper = Cobre
+sw-axes = Ejes
+info-title = Título
+info-size = Dimensiones
+info-thickness = Espesor
+info-layers = Capas de cobre
+info-components = Componentes
+info-tracks = Pistas
+info-vias = Vías / taladros
+info-models = Modelos 3D encontrados
+info-models-value = { $loaded } de { $total }
+info-outline-estimated = Contorno no encontrado: forma estimada
+tag-bottom = inferior
+measure-delete-tip = Eliminar esta medida
+measure-hint-off = Activa el modo medición y haz clic en dos puntos de la placa.
+measure-hint-second = Haz clic en el segundo punto (botón derecho para cancelar).
+measure-hint-first = Haz clic en el primer punto. Todavía puedes girar arrastrando.
+measure-snap = Ajustar a pads, taladros y aristas
+measure-clear-all = Borrar todas
+
+## Componente seleccionado
+
+sel-close = Cerrar
+sel-value = Valor
+sel-footprint = Huella
+sel-side = Cara
+sel-position = Posición
+sel-rotation = Rotación
+sel-pads = Pads
+sel-mounting = Montaje
+mount-tht = de inserción
+mount-smd = superficial (SMD)
+sel-model = Modelo 3D
+model-missing = archivo no encontrado (bloque simple)
+model-box = ninguno (bloque simple)
+model-none = ninguno
+
+## Vista 3D y barra de estado
+
+hint-measure-second = Medir: clic en el segundo punto  ·  Derecho: cancelar  ·  Arrastrar: girar
+hint-measure-first = Medir: clic en el primer punto  ·  Arrastrar: girar  ·  Rueda: zoom
+hint-default = Izquierdo: girar  ·  Derecho / Mayús: desplazar  ·  Rueda: zoom  ·  Doble clic: centrar
+status-selected = Seleccionado: { $reference } ({ $value })
+status-idle = Haz clic en un componente para ver sus detalles · arrastra aquí un archivo .kicad_pcb o .kicad_pro
+status-view = Vista: guiñada { $yaw }°, inclinación { $pitch }°, distancia { $dist } mm
+status-stats = { $tris } triángulos · { $ms } ms
+
+## Diálogos de archivo
+
+dlg-open-title = Abrir placa KiCad
+dlg-filter-both = Placas y proyectos KiCad (*.kicad_pcb, *.kicad_pro)
+dlg-filter-pcb = Placas KiCad (*.kicad_pcb)
+dlg-filter-pro = Proyectos KiCad (*.kicad_pro)
+dlg-filter-png = Imagen PNG (*.png)
+dlg-filter-jpg = Imagen JPEG (*.jpg)
+dlg-filter-pdf = Documento PDF (*.pdf)
+dlg-save-image-title = Guardar imagen de la vista
+dlg-sheet-title = Exportar lámina A4
+
+## Lámina A4 (impresa en mayúsculas)
+
+sheet-view-top = Vista superior
+sheet-view-front = Vista frontal
+sheet-view-right = Vista lateral derecha
+sheet-view-3d = Vista 3D (sin escala)
+sheet-scale-caption = { $view }  (escala { $scale })
+sheet-current-caption = Vista: { $style }
+sheet-not-available = N/D
+sheet-drawn-with = Dibujado con KiCad 3Dxplorer
+cart-title = Título
+cart-revision = Revisión
+cart-file = Archivo
+cart-date = Fecha
+cart-company = Empresa / notas
+cart-style = Estilo
+cart-scale = Escala
+cart-units = Unidades
+cart-format = Formato
+cart-sheet = Hoja

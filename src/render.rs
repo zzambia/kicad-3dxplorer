@@ -115,13 +115,13 @@ pub enum RenderStyle {
 
 impl RenderStyle {
     pub const ALL: [RenderStyle; 4] = [RenderStyle::Solid, RenderStyle::SolidEdges, RenderStyle::HiddenLine, RenderStyle::Wireframe];
-    pub fn label(self) -> &'static str {
-        match self {
-            RenderStyle::Solid => "Solido",
-            RenderStyle::SolidEdges => "Solido con spigoli",
-            RenderStyle::HiddenLine => "Linee nascoste",
-            RenderStyle::Wireframe => "Wireframe",
-        }
+    pub fn label(self) -> String {
+        crate::t!(match self {
+            RenderStyle::Solid => "style-solid",
+            RenderStyle::SolidEdges => "style-solid-edges",
+            RenderStyle::HiddenLine => "style-hidden-line",
+            RenderStyle::Wireframe => "style-wireframe",
+        })
     }
 }
 

@@ -254,7 +254,8 @@ pub fn board_text() -> String {
     let mut s = String::new();
     s.push_str("(kicad_pcb (version 20240108) (generator \"craft_sample\") (generator_version \"8.0\")\n");
     s.push_str("  (general (thickness 1.6) (legacy_teardrops no))\n  (paper \"A4\")\n");
-    s.push_str("  (title_block (title \"Scheda di esempio\") (rev \"A\"))\n");
+    let title = crate::t!("sample-board-name").replace('"', "'");
+    s.push_str(&format!("  (title_block (title \"{title}\") (rev \"A\"))\n"));
     s.push_str("  (layers (0 \"F.Cu\" signal) (31 \"B.Cu\" signal) (36 \"B.SilkS\" user \"B.Silkscreen\") (37 \"F.SilkS\" user \"F.Silkscreen\") (38 \"B.Mask\" user) (39 \"F.Mask\" user) (44 \"Edge.Cuts\" user) (49 \"F.Fab\" user) (48 \"B.Fab\" user))\n");
 
     // Board outline: 70 x 45 mm with rounded corners.

@@ -178,12 +178,8 @@ impl Footprint {
     pub fn xf(&self) -> Xf {
         Xf { pos: self.pos, angle: self.angle }
     }
-    pub fn side_name(&self) -> &'static str {
-        if self.back {
-            "Sotto"
-        } else {
-            "Sopra"
-        }
+    pub fn side_name(&self) -> String {
+        crate::t!(if self.back { "side-bottom" } else { "side-top" })
     }
 }
 
@@ -746,7 +742,7 @@ pub fn parse_board(src: &str, name: &str) -> Result<Board, String> {
     let root = sexpr::parse(src)?;
     let kind = root.name().unwrap_or("");
     if kind != "kicad_pcb" {
-        return Err(format!("non e' un file di scheda KiCad (trovato '{kind}')"));
+        return Err(crate::t!("error-not-kicad", kind = kind));
     }
     let mut board = Board { name: name.to_string(), thickness: 1.6, ..Default::default() };
     if let Some(t) = root.child("general").and_then(|g| g.child_f("thickness")) {

@@ -25,6 +25,24 @@ Le modifiche non ancora assegnate a una versione vanno sotto "Non rilasciato".
 
 ## Non rilasciato
 
+## 0.2.0 — 28/12/2026
+
+### Aggiunto
+- Interfaccia multilingua: inglese (lingua principale), italiano, francese,
+  spagnolo, portoghese e tedesco.
+- La lingua segue quella del sistema operativo oppure si sceglie a mano in
+  Aspetto → Lingua; la scelta viene ricordata. Opzione `--lang` per le prove.
+- Testi in file di traduzione esterni al codice (`locales/<lingua>/main.ftl`,
+  formato Fluent), inclusi nel programma; una cartella `locales` accanto al
+  programma li sostituisce senza ricompilare.
+- Tavola A4, nomi dei file proposti, finestre di apertura e salvataggio e
+  messaggi tradotti nella lingua scelta; lettere accentate disegnate anche
+  sulla tavola.
+
+### Librerie
+- `fluent-bundle` (sistema di traduzione Fluent di Mozilla), `unic-langid`
+  (codici di lingua), `sys-locale` (lingua del sistema operativo).
+
 ## 0.1.0 — 28/12/2026
 
 Prima versione registrata in Git.

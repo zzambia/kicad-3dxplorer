@@ -4,6 +4,7 @@
 mod dialogs;
 mod edges;
 mod font;
+mod i18n;
 mod overlay;
 mod pcb;
 mod render;
@@ -51,16 +52,16 @@ enum Preset {
 
 impl Preset {
     const ALL: [Preset; 7] = [Preset::Iso, Preset::Top, Preset::Bottom, Preset::Front, Preset::Back, Preset::Left, Preset::Right];
-    fn label(self) -> &'static str {
-        match self {
-            Preset::Iso => "3D",
-            Preset::Top => "Sopra",
-            Preset::Bottom => "Sotto",
-            Preset::Front => "Fronte",
-            Preset::Back => "Retro",
-            Preset::Left => "Sinistra",
-            Preset::Right => "Destra",
-        }
+    fn label(self) -> String {
+        t!(match self {
+            Preset::Iso => "preset-iso",
+            Preset::Top => "preset-top",
+            Preset::Bottom => "preset-bottom",
+            Preset::Front => "preset-front",
+            Preset::Back => "preset-back",
+            Preset::Left => "preset-left",
+            Preset::Right => "preset-right",
+        })
     }
     /// (yaw, pitch) in degrees.
     fn angles(self) -> (f32, f32) {
@@ -338,7 +339,7 @@ impl Viewer {
     }
 
     fn load_sample(&mut self) {
-        match pcb::parse_board(&sample::board_text(), "Scheda di esempio") {
+        match pcb::parse_board(&sample::board_text(), &t!("sample-board-name")) {
             Ok(b) => self.set_board(b),
             Err(e) => self.error = Some(e),
         }
@@ -351,7 +352,7 @@ impl Viewer {
         let text = match std::fs::read(&path) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) => {
-                self.error = Some(format!("Impossibile aprire {name}: {e}"));
+                self.error = Some(t!("error-open", name = name, error = e));
                 if self.board.is_none() {
                     self.load_sample();
                 }
@@ -365,7 +366,7 @@ impl Viewer {
                 self.set_board(b);
             }
             Err(e) => {
-                self.error = Some(format!("{name}: {e}"));
+                self.error = Some(t!("error-board", name = name, error = e));
                 if self.board.is_none() {
                     self.load_sample();
                 }
@@ -763,7 +764,7 @@ impl Viewer {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Apri scheda KiCad".into()),
+            prompt: Some(t!("dlg-open-title").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -789,6 +790,20 @@ impl Viewer {
     fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.theme_choice = choice;
         apply_theme(choice, window, cx);
+        cx.notify();
+    }
+
+    /// Switch the interface language and remember the choice for the next run.
+    fn set_language(&mut self, choice: i18n::LangChoice, cx: &mut Context<Self>) {
+        i18n::set_choice(choice);
+        i18n::save_choice(choice);
+        // The sample board's name is written in the interface language.
+        if self.board.as_ref().map(|b| b.path.is_none()).unwrap_or(false) {
+            if let Some(b) = self.board.as_mut().and_then(Arc::get_mut) {
+                b.name = t!("sample-board-name");
+                b.title = b.name.clone();
+            }
+        }
         cx.notify();
     }
 
@@ -818,8 +833,8 @@ impl Viewer {
             .as_ref()
             .map(|b| b.name.trim_end_matches(".kicad_pcb").to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "scheda".into());
-        let name = format!("{stem}-vista-3d.png");
+            .unwrap_or_else(|| t!("default-stem"));
+        let name = t!("file-view-name", stem = stem);
         let owner = window_handle(window);
         let dir = self.board_dir();
         let dark = self.bg_dark(cx);
@@ -839,8 +854,8 @@ impl Viewer {
             if let Some((path, result)) = task.await {
                 let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let _ = this.update(cx, |v, cx| match result {
-                    Ok(()) => v.notify_user(format!("Immagine salvata: {file} ({w}×{h})"), cx),
-                    Err(e) => v.notify_user(format!("Salvataggio non riuscito: {e}"), cx),
+                    Ok(()) => v.notify_user(t!("notice-image-saved", file = file, w = w, h = h), cx),
+                    Err(e) => v.notify_user(t!("notice-save-failed", error = e), cx),
                 });
             }
         })
@@ -854,8 +869,8 @@ impl Viewer {
             .as_ref()
             .map(|b| b.name.trim_end_matches(".kicad_pcb").to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "scheda".into());
-        let name = format!("{stem}-tavola-A4.pdf");
+            .unwrap_or_else(|| t!("default-stem"));
+        let name = t!("file-sheet-name", stem = stem);
         let owner = window_handle(window);
         let dir = self.board_dir();
         let job = sheet::SheetJob {
@@ -873,15 +888,15 @@ impl Viewer {
             let page = sheet::compose(&job);
             Some((path.clone(), sheet::save(page, &path, kind)))
         });
-        self.notify_user("Preparazione della tavola A4…", cx);
+        self.notify_user(t!("notice-sheet-preparing"), cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |v, cx| match result {
                 Some((path, Ok(()))) => {
                     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    v.notify_user(format!("Tavola A4 salvata: {file}"), cx)
+                    v.notify_user(t!("notice-sheet-saved", file = file), cx)
                 }
-                Some((_, Err(e))) => v.notify_user(format!("Salvataggio non riuscito: {e}"), cx),
+                Some((_, Err(e))) => v.notify_user(t!("notice-save-failed", error = e), cx),
                 None => {
                     v.notice = None;
                     cx.notify();
@@ -963,7 +978,7 @@ fn write_picture(path: &std::path::Path, kind: dialogs::ImageKind, frame: render
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    let img = image::RgbaImage::from_raw(frame.w as u32, frame.h as u32, rgba).ok_or("immagine non valida")?;
+    let img = image::RgbaImage::from_raw(frame.w as u32, frame.h as u32, rgba).ok_or_else(|| t!("error-bad-image"))?;
     match kind {
         dialogs::ImageKind::Png => img.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string()),
         dialogs::ImageKind::Jpeg => {
@@ -972,7 +987,7 @@ fn write_picture(path: &std::path::Path, kind: dialogs::ImageKind, frame: render
             let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 92);
             enc.encode_image(&rgb).map_err(|e| e.to_string())
         }
-        dialogs::ImageKind::Pdf => Err("per il PDF usa l'esportazione della tavola A4".into()),
+        dialogs::ImageKind::Pdf => Err(t!("error-pdf-use-sheet")),
     }
 }
 
@@ -1037,75 +1052,88 @@ impl Viewer {
 
         let file = {
             let view = view.clone();
-            Button::new("menu-file").label("File").small().ghost().dropdown_menu(move |menu, _, _| {
+            Button::new("menu-file").label(t!("menu-file")).small().ghost().dropdown_menu(move |menu, _, _| {
                 menu.min_w(px(280.0))
-                    .item(PopupMenuItem::new("Apri scheda o progetto…").icon(IconName::FolderOpen).on_click(act(&view, |v, w, cx| v.open_dialog(w, cx))))
-                    .item(PopupMenuItem::new("Ricarica").icon(IconName::RefreshCw).on_click(act(&view, |v, _, _| v.reload())))
-                    .item(PopupMenuItem::new("Apri scheda di esempio").icon(IconName::File).on_click(act(&view, |v, _, _| {
+                    .item(PopupMenuItem::new(t!("file-open")).icon(IconName::FolderOpen).on_click(act(&view, |v, w, cx| v.open_dialog(w, cx))))
+                    .item(PopupMenuItem::new(t!("file-reload")).icon(IconName::RefreshCw).on_click(act(&view, |v, _, _| v.reload())))
+                    .item(PopupMenuItem::new(t!("file-sample")).icon(IconName::File).on_click(act(&view, |v, _, _| {
                         v.error = None;
                         v.load_sample();
                     })))
                     .separator()
-                    .item(PopupMenuItem::new("Salva immagine della vista…").icon(IconName::Frame).disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(1, w, cx))))
-                    .item(PopupMenuItem::new("Salva immagine ad alta risoluzione (2×)…").disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(2, w, cx))))
+                    .item(PopupMenuItem::new(t!("file-save-image")).icon(IconName::Frame).disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(1, w, cx))))
+                    .item(PopupMenuItem::new(t!("file-save-image-2x")).disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(2, w, cx))))
                     .separator()
-                    .label("Tavola A4 con cartiglio (PDF, PNG o JPG)")
-                    .item(PopupMenuItem::new("Esporta tavola A4: vista attuale…").icon(Lucide::Printer).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::CurrentView, w, cx))))
-                    .item(PopupMenuItem::new("Esporta tavola A4: quattro viste in scala…").icon(Lucide::LayoutGrid).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::FourViews, w, cx))))
+                    .label(t!("file-sheet-header"))
+                    .item(PopupMenuItem::new(t!("file-sheet-current")).icon(Lucide::Printer).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::CurrentView, w, cx))))
+                    .item(PopupMenuItem::new(t!("file-sheet-four")).icon(Lucide::LayoutGrid).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::FourViews, w, cx))))
                     .separator()
-                    .item(PopupMenuItem::new("Esci").icon(IconName::WindowClose).on_click(|_, _, cx| cx.quit()))
+                    .item(PopupMenuItem::new(t!("file-quit")).icon(IconName::WindowClose).on_click(|_, _, cx| cx.quit()))
             })
         };
         let vista = {
             let view = view.clone();
-            Button::new("menu-view").label("Vista").small().ghost().dropdown_menu(move |menu, _, _| {
+            Button::new("menu-view").label(t!("menu-view")).small().ghost().dropdown_menu(move |menu, _, _| {
                 let mut m = menu.min_w(px(220.0));
                 for p in Preset::ALL {
                     m = m.item(PopupMenuItem::new(p.label()).checked(preset == Some(p)).on_click(act(&view, move |v, _, _| v.apply_preset(p))));
                 }
                 m = m.separator()
-                    .item(PopupMenuItem::new("Adatta alla finestra").icon(IconName::Maximize).on_click(act(&view, |v, _, _| {
+                    .item(PopupMenuItem::new(t!("view-fit")).icon(IconName::Maximize).on_click(act(&view, |v, _, _| {
                         v.cam.target = v.scene.center;
                         v.cam.dist = v.fit_distance();
                     })))
                     .separator()
-                    .item(PopupMenuItem::new("Prospettiva").checked(persp).on_click(act(&view, |v, _, _| v.cam.perspective = !v.cam.perspective)))
-                    .item(PopupMenuItem::new("Mostra assi").checked(axes).on_click(act(&view, |v, _, _| v.axes = !v.axes)));
-                m = m.separator().label("Stile di disegno");
+                    .item(PopupMenuItem::new(t!("view-perspective")).checked(persp).on_click(act(&view, |v, _, _| v.cam.perspective = !v.cam.perspective)))
+                    .item(PopupMenuItem::new(t!("view-axes")).checked(axes).on_click(act(&view, |v, _, _| v.axes = !v.axes)));
+                m = m.separator().label(t!("view-style-header"));
                 for s in RenderStyle::ALL {
                     m = m.item(PopupMenuItem::new(s.label()).checked(style == s).on_click(act(&view, move |v, _, _| v.style = s)));
                 }
                 m.separator()
-                    .label("Misure")
-                    .item(PopupMenuItem::new("Modalità misura").icon(Lucide::Ruler).checked(measuring).on_click(act(&view, move |v, _, _| v.set_measure_mode(!measuring))))
-                    .item(PopupMenuItem::new("Aggancia a piazzole e spigoli").icon(Lucide::Magnet).checked(snap).on_click(act(&view, |v, _, _| v.snap = !v.snap)))
-                    .item(PopupMenuItem::new("Cancella tutte le misure").icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&view, |v, _, _| v.clear_measures())))
+                    .label(t!("view-measures-header"))
+                    .item(PopupMenuItem::new(t!("measure-mode")).icon(Lucide::Ruler).checked(measuring).on_click(act(&view, move |v, _, _| v.set_measure_mode(!measuring))))
+                    .item(PopupMenuItem::new(t!("measure-snap-menu")).icon(Lucide::Magnet).checked(snap).on_click(act(&view, |v, _, _| v.snap = !v.snap)))
+                    .item(PopupMenuItem::new(t!("measure-clear-all-menu")).icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&view, |v, _, _| v.clear_measures())))
             })
         };
         let aspetto = {
             let view = view.clone();
-            Button::new("menu-look").label("Aspetto").small().ghost().dropdown_menu(move |menu, _, _| {
-                let mut m = menu.min_w(px(220.0)).label("Tema");
-                for (label, c, icon) in [("Come il sistema", ThemeChoice::System, IconName::Settings), ("Chiaro", ThemeChoice::Light, IconName::Sun), ("Scuro", ThemeChoice::Dark, IconName::Moon)] {
+            Button::new("menu-look").label(t!("menu-look")).small().ghost().dropdown_menu(move |menu, _, _| {
+                let mut m = menu.min_w(px(220.0)).label(t!("look-theme"));
+                for (label, c, icon) in [(t!("theme-system"), ThemeChoice::System, IconName::Settings), (t!("theme-light"), ThemeChoice::Light, IconName::Sun), (t!("theme-dark"), ThemeChoice::Dark, IconName::Moon)] {
                     m = m.item(PopupMenuItem::new(label).icon(icon).checked(tc == c).on_click(act(&view, move |v, w, cx| v.set_theme(c, w, cx))));
                 }
-                m = m.separator().label("Sfondo della vista 3D");
-                for (label, b) in [("Segue il tema", Bg3D::Auto), ("Chiaro", Bg3D::Light), ("Scuro", Bg3D::Dark)] {
+                m = m.separator().label(t!("look-bg"));
+                for (label, b) in [(t!("bg-auto"), Bg3D::Auto), (t!("theme-light"), Bg3D::Light), (t!("theme-dark"), Bg3D::Dark)] {
                     m = m.item(PopupMenuItem::new(label).checked(bg == b).on_click(act(&view, move |v, _, _| v.bg3d = b)));
+                }
+                // Interface language: follow the system, or pick one by hand (remembered).
+                let chosen = i18n::choice();
+                let system_name = i18n::LANGUAGES[i18n::system_language()].1;
+                m = m.separator().label(t!("look-language")).item(
+                    PopupMenuItem::new(t!("language-system", name = system_name))
+                        .icon(Lucide::Languages)
+                        .checked(chosen == i18n::LangChoice::System)
+                        .on_click(act(&view, |v, _, cx| v.set_language(i18n::LangChoice::System, cx))),
+                );
+                for (i, (_, name)) in i18n::LANGUAGES.iter().enumerate() {
+                    let c = i18n::LangChoice::Fixed(i);
+                    m = m.item(PopupMenuItem::new(*name).checked(chosen == c).on_click(act(&view, move |v, _, cx| v.set_language(c, cx))));
                 }
                 m
             })
         };
-        let aiuto = Button::new("menu-help").label("Aiuto").small().ghost().dropdown_menu(move |menu, _, _| {
+        let aiuto = Button::new("menu-help").label(t!("menu-help")).small().ghost().dropdown_menu(move |menu, _, _| {
             menu.min_w(px(300.0))
-                .label("Comandi del mouse")
-                .item(PopupMenuItem::new("Tasto sinistro: ruota la scheda").disabled(true))
-                .item(PopupMenuItem::new("Tasto destro o Maiusc: sposta").disabled(true))
-                .item(PopupMenuItem::new("Rotella: avvicina / allontana").disabled(true))
-                .item(PopupMenuItem::new("Doppio clic: centra un componente").disabled(true))
-                .label("Modalità misura")
-                .item(PopupMenuItem::new("Clic: primo punto, poi secondo punto").disabled(true))
-                .item(PopupMenuItem::new("Tasto destro: annulla il punto iniziato").disabled(true))
+                .label(t!("help-mouse"))
+                .item(PopupMenuItem::new(t!("help-left")).disabled(true))
+                .item(PopupMenuItem::new(t!("help-right")).disabled(true))
+                .item(PopupMenuItem::new(t!("help-wheel")).disabled(true))
+                .item(PopupMenuItem::new(t!("help-double")).disabled(true))
+                .label(t!("measure-mode"))
+                .item(PopupMenuItem::new(t!("help-measure-click")).disabled(true))
+                .item(PopupMenuItem::new(t!("help-measure-cancel")).disabled(true))
                 .separator()
                 .label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
         });
@@ -1144,7 +1172,7 @@ impl Viewer {
         for p in Preset::ALL {
             let active = self.preset == Some(p);
             views = views.child(
-                Button::new(SharedString::from(format!("view-{}", p.label())))
+                Button::new(SharedString::from(format!("view-{p:?}")))
                     .label(p.label())
                     .small()
                     .when(active, |b| b.primary())
@@ -1168,10 +1196,10 @@ impl Viewer {
             .child(
                 Button::new("open")
                     .icon(IconName::FolderOpen)
-                    .label("Apri…")
+                    .label(t!("tb-open"))
                     .small()
                     .primary()
-                    .tooltip("Apri una scheda (.kicad_pcb) o un progetto (.kicad_pro)")
+                    .tooltip(t!("tb-open-tip"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
             )
             .child(
@@ -1179,7 +1207,7 @@ impl Viewer {
                     .icon(IconName::RefreshCw)
                     .small()
                     .ghost()
-                    .tooltip("Ricarica la scheda dal file")
+                    .tooltip(t!("tb-reload-tip"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reload();
                         cx.notify();
@@ -1188,10 +1216,10 @@ impl Viewer {
             .child(
                 Button::new("snap")
                     .icon(IconName::Frame)
-                    .label("Salva immagine")
+                    .label(t!("tb-save"))
                     .small()
                     .ghost()
-                    .tooltip("Salva la vista attuale come PNG o JPG")
+                    .tooltip(t!("tb-save-tip"))
                     .on_click(cx.listener(|this, _, window, cx| this.save_picture(1, window, cx))),
             )
             .child(sep())
@@ -1200,10 +1228,10 @@ impl Viewer {
             .child(
                 Button::new("fit")
                     .icon(IconName::Maximize)
-                    .label("Adatta")
+                    .label(t!("tb-fit"))
                     .small()
                     .ghost()
-                    .tooltip("Mostra tutta la scheda")
+                    .tooltip(t!("tb-fit-tip"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.cam.target = this.scene.center;
                         this.cam.dist = this.fit_distance();
@@ -1219,7 +1247,7 @@ impl Viewer {
                     .label(current.label())
                     .small()
                     .ghost()
-                    .tooltip("Stile di disegno: solido, con spigoli, linee nascoste o wireframe")
+                    .tooltip(t!("tb-style-tip"))
                     .dropdown_menu(move |menu, _, _| {
                         let mut m = menu.min_w(px(200.0));
                         for s in RenderStyle::ALL {
@@ -1237,11 +1265,11 @@ impl Viewer {
             .child(
                 Button::new("measure")
                     .icon(Lucide::Ruler)
-                    .label("Misura")
+                    .label(t!("tb-measure"))
                     .small()
                     .when(self.measure_mode, |b| b.primary())
                     .when(!self.measure_mode, |b| b.ghost())
-                    .tooltip("Clic su due punti della scheda per misurarne la distanza")
+                    .tooltip(t!("tb-measure-tip"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_measure_mode(!this.measure_mode);
                         cx.notify();
@@ -1251,17 +1279,17 @@ impl Viewer {
                 let view = cx.entity().downgrade();
                 Button::new("sheet")
                     .icon(Lucide::Printer)
-                    .label("Tavola A4")
+                    .label(t!("tb-sheet"))
                     .small()
                     .ghost()
-                    .tooltip("Esporta un foglio A4 con cartiglio (PDF, PNG o JPG)")
+                    .tooltip(t!("tb-sheet-tip"))
                     .dropdown_menu(move |menu, _, _| {
                         let (v1, v2) = (view.clone(), view.clone());
                         menu.min_w(px(240.0))
-                            .item(PopupMenuItem::new("Vista attuale…").on_click(move |_, w, cx| {
+                            .item(PopupMenuItem::new(t!("tb-sheet-current")).on_click(move |_, w, cx| {
                                 let _ = v1.update(cx, |v, cx| v.export_sheet(SheetLayout::CurrentView, w, cx));
                             }))
-                            .item(PopupMenuItem::new("Quattro viste in scala…").on_click(move |_, w, cx| {
+                            .item(PopupMenuItem::new(t!("tb-sheet-four")).on_click(move |_, w, cx| {
                                 let _ = v2.update(cx, |v, cx| v.export_sheet(SheetLayout::FourViews, w, cx));
                             }))
                     })
@@ -1277,46 +1305,46 @@ impl Viewer {
 
         let toggles = v_flex()
             .gap_2()
-            .child(Switch::new("sw-comp").label("Componenti").checked(so.components).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-comp").label(t!("sw-components")).checked(so.components).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.sopts.components = *v;
                 this.rebuild_scene();
                 cx.notify();
             })))
-            .child(Switch::new("sw-smd").label("Componenti SMD").checked(so.smd).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-smd").label(t!("sw-smd")).checked(so.smd).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.sopts.smd = *v;
                 this.rebuild_scene();
                 cx.notify();
             })))
-            .child(Switch::new("sw-tht").label("Componenti a foro passante").checked(so.tht).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-tht").label(t!("sw-tht")).checked(so.tht).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.sopts.tht = *v;
                 this.rebuild_scene();
                 cx.notify();
             })))
-            .child(Switch::new("sw-models").label("Modelli 3D (STEP / WRL)").checked(so.models).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-models").label(t!("sw-models")).checked(so.models).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.sopts.models = *v;
                 this.rebuild_scene();
                 cx.notify();
             })))
-            .child(Switch::new("sw-silk").label("Serigrafia").checked(look.silk).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-silk").label(t!("sw-silk")).checked(look.silk).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.look.silk = *v;
                 this.rebuild_textures();
                 cx.notify();
             })))
-            .child(Switch::new("sw-mask").label("Maschera di saldatura").checked(look.mask).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-mask").label(t!("sw-mask")).checked(look.mask).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.look.mask = *v;
                 this.rebuild_textures();
                 cx.notify();
             })))
-            .child(Switch::new("sw-cu").label("Rame").checked(look.copper).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-cu").label(t!("sw-copper")).checked(look.copper).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.look.copper = *v;
                 this.rebuild_textures();
                 cx.notify();
             })))
-            .child(Switch::new("sw-persp").label("Prospettiva").checked(self.cam.perspective).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-persp").label(t!("view-perspective")).checked(self.cam.perspective).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.cam.perspective = *v;
                 cx.notify();
             })))
-            .child(Switch::new("sw-axes").label("Assi").checked(self.axes).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-axes").label(t!("sw-axes")).checked(self.axes).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.axes = *v;
                 cx.notify();
             })));
@@ -1326,7 +1354,7 @@ impl Viewer {
             let active = look.mask_color == c;
             swatches = swatches.child(
                 div()
-                    .id(SharedString::from(format!("mask-{}", c.label())))
+                    .id(SharedString::from(format!("mask-{c:?}")))
                     .size(px(28.0))
                     .rounded_full()
                     .bg(mask_swatch(c))
@@ -1352,16 +1380,16 @@ impl Viewer {
                 .map(|i| (i.models_loaded, i.status.iter().filter(|s| matches!(s, ModelStatus::Loaded(_) | ModelStatus::Missing)).count()))
                 .unwrap_or((0, 0));
             info = info
-                .child(info_row("Titolo", if b.title.is_empty() { b.name.clone() } else { b.title.clone() }, cx))
-                .child(info_row("Dimensioni", format!("{:.1} × {:.1} mm", b.bbox.w(), b.bbox.h()), cx))
-                .child(info_row("Spessore", format!("{:.2} mm", b.thickness), cx))
-                .child(info_row("Strati di rame", b.copper_layers.max(1).to_string(), cx))
-                .child(info_row("Componenti", b.footprints.len().to_string(), cx))
-                .child(info_row("Piste", b.track_count.to_string(), cx))
-                .child(info_row("Vie / fori", format!("{} / {}", b.vias.len(), holes), cx))
-                .child(info_row("Modelli 3D trovati", format!("{loaded} di {with_models}"), cx));
+                .child(info_row(t!("info-title"), if b.title.is_empty() { b.name.clone() } else { b.title.clone() }, cx))
+                .child(info_row(t!("info-size"), format!("{:.1} × {:.1} mm", b.bbox.w(), b.bbox.h()), cx))
+                .child(info_row(t!("info-thickness"), format!("{:.2} mm", b.thickness), cx))
+                .child(info_row(t!("info-layers"), b.copper_layers.max(1).to_string(), cx))
+                .child(info_row(t!("info-components"), b.footprints.len().to_string(), cx))
+                .child(info_row(t!("info-tracks"), b.track_count.to_string(), cx))
+                .child(info_row(t!("info-vias"), format!("{} / {}", b.vias.len(), holes), cx))
+                .child(info_row(t!("info-models"), t!("info-models-value", loaded = loaded, total = with_models), cx));
             if b.outline_estimated {
-                info = info.child(div().text_xs().text_color(theme.warning).child("Contorno non trovato: forma stimata"));
+                info = info.child(div().text_xs().text_color(theme.warning).child(t!("info-outline-estimated")));
             }
         }
 
@@ -1386,7 +1414,7 @@ impl Viewer {
                         .hover(|d| d.bg(theme.list_hover))
                         .child(div().w(px(52.0)).font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
                         .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
-                        .when(fp.back, |d| d.child(Tag::secondary().xsmall().child("sotto")))
+                        .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(t!("tag-bottom"))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected = if this.selected == Some(i) { None } else { Some(i) };
                             cx.notify();
@@ -1452,7 +1480,7 @@ impl Viewer {
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}.  {}", i + 1, m.label())))
                             .child(div().text_xs().text_color(theme.muted_foreground).child(format!("ΔX {dx:.2}  ΔY {dy:.2}  ΔZ {dz:.2}"))),
                     )
-                    .child(Button::new(("del-measure", i)).icon(Lucide::Trash).xsmall().ghost().tooltip("Elimina questa misura").on_click(cx.listener(move |this, _, _, cx| {
+                    .child(Button::new(("del-measure", i)).icon(Lucide::Trash).xsmall().ghost().tooltip(t!("measure-delete-tip")).on_click(cx.listener(move |this, _, _, cx| {
                         if i < this.measures.len() {
                             this.measures.remove(i);
                             this.overlay_ver += 1;
@@ -1462,26 +1490,26 @@ impl Viewer {
             );
         }
         let hint_text = if !self.measure_mode {
-            "Attiva la modalità misura, poi fai clic su due punti della scheda."
+            t!("measure-hint-off")
         } else if self.pending.is_some() {
-            "Fai clic sul secondo punto (tasto destro per annullare)."
+            t!("measure-hint-second")
         } else {
-            "Fai clic sul primo punto. Puoi ancora ruotare trascinando."
+            t!("measure-hint-first")
         };
         let measures = v_flex()
             .gap_2()
-            .child(Switch::new("sw-measure").label("Modalità misura").checked(self.measure_mode).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-measure").label(t!("measure-mode")).checked(self.measure_mode).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.set_measure_mode(*v);
                 cx.notify();
             })))
-            .child(Switch::new("sw-snap").label("Aggancia a piazzole, fori e spigoli").checked(self.snap).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Switch::new("sw-snap").label(t!("measure-snap")).checked(self.snap).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.snap = *v;
                 cx.notify();
             })))
             .child(div().text_xs().text_color(theme.muted_foreground).child(hint_text))
             .child(mlist)
             .when(!self.measures.is_empty(), |el| {
-                el.child(Button::new("clear-measures").icon(Lucide::Trash).label("Cancella tutte").small().outline().on_click(cx.listener(|this, _, _, cx| {
+                el.child(Button::new("clear-measures").icon(Lucide::Trash).label(t!("measure-clear-all")).small().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.clear_measures();
                     cx.notify();
                 })))
@@ -1496,11 +1524,11 @@ impl Viewer {
             .bordered(false)
             .w_full()
             .h_auto()
-            .item(|it| it.open(open[0]).accessibility_label("Visualizza").title(title(Icon::new(IconName::Eye), "Visualizza".into())).child(toggles))
-            .item(|it| it.open(open[1]).accessibility_label("Colore maschera").title(title(Icon::new(IconName::Palette), "Colore maschera".into())).child(colors))
-            .item(|it| it.open(open[2]).accessibility_label("Scheda").title(title(Icon::new(IconName::Info), "Scheda".into())).child(info))
-            .item(|it| it.open(open[3]).accessibility_label("Misure").title(title(Icon::from(Lucide::Ruler), format!("Misure ({n_measures})"))).child(measures))
-            .item(|it| it.open(open[4]).accessibility_label("Componenti").title(title(Icon::new(IconName::Cpu), format!("Componenti ({count})"))).child(list))
+            .item(|it| it.open(open[0]).accessibility_label(t!("sec-view")).title(title(Icon::new(IconName::Eye), t!("sec-view"))).child(toggles))
+            .item(|it| it.open(open[1]).accessibility_label(t!("sec-mask")).title(title(Icon::new(IconName::Palette), t!("sec-mask"))).child(colors))
+            .item(|it| it.open(open[2]).accessibility_label(t!("sec-board")).title(title(Icon::new(IconName::Info), t!("sec-board"))).child(info))
+            .item(|it| it.open(open[3]).accessibility_label(t!("view-measures-header")).title(title(Icon::from(Lucide::Ruler), t!("sec-measures", n = n_measures))).child(measures))
+            .item(|it| it.open(open[4]).accessibility_label(t!("info-components")).title(title(Icon::new(IconName::Cpu), t!("sec-components", n = count))).child(list))
             .on_toggle_click(move |indices, _, cx| {
                 let _ = view.update(cx, |v, cx| {
                     v.open_sections = [0, 1, 2, 3, 4].map(|i| indices.contains(&i));
@@ -1538,9 +1566,9 @@ impl Viewer {
         let theme = cx.theme();
         let model = match self.info.as_ref().and_then(|inf| inf.status.get(i)) {
             Some(ModelStatus::Loaded(p)) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            Some(ModelStatus::Missing) => "file non trovato (blocco semplice)".to_string(),
-            Some(ModelStatus::Box) => "nessuno (blocco semplice)".to_string(),
-            _ => "nessuno".to_string(),
+            Some(ModelStatus::Missing) => t!("model-missing"),
+            Some(ModelStatus::Box) => t!("model-box"),
+            _ => t!("model-none"),
         };
         let lib = fp.lib.split(':').next_back().unwrap_or(&fp.lib).to_string();
         Some(
@@ -1560,19 +1588,19 @@ impl Viewer {
                     h_flex()
                         .justify_between()
                         .child(div().text_lg().font_weight(FontWeight::BOLD).child(fp.reference.clone()))
-                        .child(Button::new("close-sel").label("Chiudi").xsmall().ghost().on_click(cx.listener(|this, _, _, cx| {
+                        .child(Button::new("close-sel").label(t!("sel-close")).xsmall().ghost().on_click(cx.listener(|this, _, _, cx| {
                             this.selected = None;
                             cx.notify();
                         }))),
                 )
-                .child(info_row("Valore", fp.value.clone(), cx))
-                .child(info_row("Impronta", lib, cx))
-                .child(info_row("Lato", fp.side_name(), cx))
-                .child(info_row("Posizione", format!("{:.2}, {:.2} mm", fp.pos.0, fp.pos.1), cx))
-                .child(info_row("Rotazione", format!("{:.1}°", fp.angle), cx))
-                .child(info_row("Piazzole", fp.pads.len().to_string(), cx))
-                .child(info_row("Montaggio", if fp.through_hole { "foro passante" } else { "superficiale (SMD)" }, cx))
-                .child(info_row("Modello 3D", model, cx)),
+                .child(info_row(t!("sel-value"), fp.value.clone(), cx))
+                .child(info_row(t!("sel-footprint"), lib, cx))
+                .child(info_row(t!("sel-side"), fp.side_name(), cx))
+                .child(info_row(t!("sel-position"), format!("{:.2}, {:.2} mm", fp.pos.0, fp.pos.1), cx))
+                .child(info_row(t!("sel-rotation"), format!("{:.1}°", fp.angle), cx))
+                .child(info_row(t!("sel-pads"), fp.pads.len().to_string(), cx))
+                .child(info_row(t!("sel-mounting"), if fp.through_hole { t!("mount-tht") } else { t!("mount-smd") }, cx))
+                .child(info_row(t!("sel-model"), model, cx)),
         )
     }
 }
@@ -1705,12 +1733,12 @@ impl Render for Viewer {
             .when(self.measure_mode, |d| d.text_color(theme.primary))
             .child(if self.measure_mode {
                 if self.pending.is_some() {
-                    "Misura: clic sul secondo punto  ·  Destro: annulla  ·  Trascina: ruota"
+                    t!("hint-measure-second")
                 } else {
-                    "Misura: clic sul primo punto  ·  Trascina: ruota  ·  Rotella: zoom"
+                    t!("hint-measure-first")
                 }
             } else {
-                "Sinistro: ruota  ·  Destro / Maiusc: sposta  ·  Rotella: zoom  ·  Doppio clic: centra"
+                t!("hint-default")
             });
 
         let measuring = self.measure_mode;
@@ -1744,8 +1772,8 @@ impl Render for Viewer {
         let tris = self.info.as_ref().map(|i| i.triangles).unwrap_or(0);
         let sel_text = self
             .selected
-            .and_then(|i| self.board.as_ref()?.footprints.get(i).map(|f| format!("Selezionato: {} ({})", f.reference, f.value)))
-            .unwrap_or_else(|| "Clic su un componente per vederne i dettagli · trascina qui un file .kicad_pcb o .kicad_pro".to_string());
+            .and_then(|i| self.board.as_ref()?.footprints.get(i).map(|f| t!("status-selected", reference = f.reference, value = f.value)))
+            .unwrap_or_else(|| t!("status-idle"));
         let notice = self.notice.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
         let status = h_flex()
             .h(px(26.0))
@@ -1759,8 +1787,8 @@ impl Render for Viewer {
             .text_color(theme.muted_foreground)
             .child(div().flex_1().child(sel_text))
             .when_some(notice, |el, n| el.child(div().text_color(theme.success).child(n)))
-            .child(format!("Vista: yaw {:.0}°, inclinazione {:.0}°, distanza {:.0} mm", self.cam.yaw.rem_euclid(360.0), self.cam.pitch, self.cam.dist))
-            .child(format!("{tris} triangoli · {last_ms:.0} ms"));
+            .child(t!("status-view", yaw = format!("{:.0}", self.cam.yaw.rem_euclid(360.0)), pitch = format!("{:.0}", self.cam.pitch), dist = format!("{:.0}", self.cam.dist)))
+            .child(t!("status-stats", tris = tris, ms = format!("{last_ms:.0}")));
 
         v_flex()
             .id("root")
@@ -1928,6 +1956,13 @@ fn apply_view_args(v: &mut Viewer, argv: &[String]) {
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
+    // Interface language: `--lang xx` for this run only, else the saved choice
+    // (which by default follows the operating system).
+    let lang_arg = argv.iter().position(|a| a == "--lang").and_then(|i| argv.get(i + 1)).and_then(|c| i18n::find(c));
+    i18n::set_choice(match lang_arg {
+        Some(i) => i18n::LangChoice::Fixed(i),
+        None => i18n::load_choice(),
+    });
     if bench(&argv) || export(&argv) || export_sheet_cli(&argv) {
         return;
     }
@@ -1968,7 +2003,7 @@ fn main() {
             shot = args.next().map(PathBuf::from);
         } else if let Some(v) = a.strip_prefix("--screenshot=") {
             shot = Some(PathBuf::from(v));
-        } else if a == "--style" || a == "--measure" {
+        } else if a == "--style" || a == "--measure" || a == "--lang" {
             args.next();
         } else if a == "--measure-mode" || a == "--ortho" {
         } else {
@@ -2038,7 +2073,7 @@ fn main() {
 }
 
 // The standard component icons, plus the few extra ones used by measuring and drawing sheets.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages]);
 
 struct AppAssets;
 
