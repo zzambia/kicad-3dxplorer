@@ -1,0 +1,2058 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+//! KiCad 3Dxplorer: visualizzatore 3D per schede KiCad, con interfaccia GPUI-Kit.
+
+mod dialogs;
+mod edges;
+mod font;
+mod overlay;
+mod pcb;
+mod render;
+mod sample;
+mod scene;
+mod sexpr;
+mod sheet;
+mod step;
+mod texture;
+mod vrml;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::accordion::Accordion;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::{ScrollableElement, ScrollbarMode};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, Theme, ThemeMode, TitleBar};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pcb::Board;
+use overlay::Measure;
+use render::{v3, Camera, RenderStyle, Scene, V3};
+use sheet::SheetLayout;
+use scene::{BuildInfo, ModelCache, ModelStatus, SceneOptions};
+use gpui_kit::assets::IconName as Lucide;
+use texture::{Canvas2D, Detail, LayerMasks, LookOptions, MaskColor, Texture};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Preset {
+    Iso,
+    Top,
+    Bottom,
+    Front,
+    Back,
+    Left,
+    Right,
+}
+
+impl Preset {
+    const ALL: [Preset; 7] = [Preset::Iso, Preset::Top, Preset::Bottom, Preset::Front, Preset::Back, Preset::Left, Preset::Right];
+    fn label(self) -> &'static str {
+        match self {
+            Preset::Iso => "3D",
+            Preset::Top => "Sopra",
+            Preset::Bottom => "Sotto",
+            Preset::Front => "Fronte",
+            Preset::Back => "Retro",
+            Preset::Left => "Sinistra",
+            Preset::Right => "Destra",
+        }
+    }
+    /// (yaw, pitch) in degrees.
+    fn angles(self) -> (f32, f32) {
+        match self {
+            Preset::Iso => (-118.0, 36.0),
+            Preset::Top => (-90.0, 90.0),
+            Preset::Bottom => (90.0, -90.0),
+            Preset::Front => (-90.0, 0.0),
+            Preset::Back => (90.0, 0.0),
+            Preset::Left => (180.0, 0.0),
+            Preset::Right => (0.0, 0.0),
+        }
+    }
+}
+
+const APP_NAME: &str = "KiCad 3Dxplorer";
+
+/// Colours of the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+/// Background behind the 3D board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bg3D {
+    Auto,
+    Light,
+    Dark,
+}
+
+fn appearance_is_dark(window: &Window) -> bool {
+    matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+/// Switch the window colours; the dark look is a soft slate rather than black.
+fn apply_theme(choice: ThemeChoice, window: &mut Window, cx: &mut App) {
+    let dark = match choice {
+        ThemeChoice::System => appearance_is_dark(window),
+        ThemeChoice::Light => false,
+        ThemeChoice::Dark => true,
+    };
+    Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+    Theme::update(cx, |t| {
+        let c = |v: u32| -> Hsla { rgb(v).into() };
+        // A friendly blue accent instead of the default black / white one.
+        let (accent, hover, active) = if dark { (0x3b82f6, 0x5b9bff, 0x2f6fd6) } else { (0x2563eb, 0x3b76f0, 0x1d4fc4) };
+        t.primary = c(accent);
+        t.primary_hover = c(hover);
+        t.primary_active = c(active);
+        t.primary_foreground = c(0xffffff);
+        t.button_primary = c(accent);
+        t.button_primary_hover = c(hover);
+        t.button_primary_active = c(active);
+        t.button_primary_foreground = c(0xffffff);
+        t.ring = c(accent);
+        if dark {
+            t.background = c(0x22262d);
+            t.sidebar = c(0x1c2026);
+            t.title_bar = c(0x1a1d22);
+            t.popover = c(0x2a2f37);
+            t.border = c(0x353b45);
+            t.accordion = c(0x1c2026);
+            t.list_hover = c(0x2b313a);
+            t.list_active = c(0x2f4058);
+        } else {
+            t.background = c(0xf7f8fa);
+            t.sidebar = c(0xf1f3f6);
+            t.title_bar = c(0xe9ecf0);
+            t.accordion = c(0xf1f3f6);
+            t.list_hover = c(0xe3e7ed);
+            t.list_active = c(0xd6e4f7);
+        }
+    });
+    // Scrollbars stay visible so they can be dragged with the mouse.
+    Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+}
+
+#[derive(Clone, PartialEq)]
+struct RenderKey {
+    w: usize,
+    h: usize,
+    cam: Camera,
+    version: u64,
+    highlight: Option<u32>,
+    dark: bool,
+    ss: usize,
+    axes: bool,
+    detail: u64,
+    style: RenderStyle,
+}
+
+#[derive(Default)]
+struct ViewState {
+    bounds: Option<Bounds<Pixels>>,
+    scale: f32,
+    key: Option<RenderKey>,
+    image: Option<Arc<RenderImage>>,
+    stale: Vec<Arc<RenderImage>>,
+    frame: Option<render::Frame>,
+    /// The 3D picture without measurements, so they can be redrawn quickly.
+    base: Vec<u8>,
+    /// Which version of the measurements is drawn on `image`.
+    overlay: Option<u64>,
+    last_ms: f32,
+}
+
+/// Measurements drawn over the 3D view.
+#[derive(Clone, Default)]
+struct OverlayData {
+    measures: Vec<Measure>,
+    pending: Option<V3>,
+    hover: Option<(V3, bool)>,
+}
+
+impl OverlayData {
+    fn is_empty(&self) -> bool {
+        self.measures.is_empty() && self.pending.is_none() && self.hover.is_none()
+    }
+
+    fn draw(&self, buf: &mut [u8], w: usize, h: usize, cam: &Camera, scale: f32) {
+        if self.is_empty() {
+            return;
+        }
+        let mut c = overlay::Canvas::new(buf, w, h);
+        let ink = overlay::Ink::SCREEN;
+        for (i, m) in self.measures.iter().enumerate() {
+            let t = format!("{}: {}", i + 1, m.label());
+            overlay::draw_measure(&mut c, cam, (w, h), (0.0, 0.0), m, scale, &ink, Some(&t));
+        }
+        overlay::draw_pending(&mut c, cam, (w, h), self.pending, self.hover, scale, &ink);
+    }
+}
+
+/// Colour and width of edge lines on screen for a style and background.
+fn screen_options(style: RenderStyle, dark: bool, ss: usize, scale: f32) -> render::RenderOptions {
+    let (bg_top, bg_bottom) = bg_colors(dark);
+    let mut o = render::RenderOptions::new(bg_top, bg_bottom, ss);
+    o.style = style;
+    o.ink = if dark && style == RenderStyle::Wireframe { [0.86, 0.90, 0.96] } else { [0.07, 0.08, 0.10] };
+    o.line_width = scale.max(1.0);
+    o
+}
+
+struct Drag {
+    button: MouseButton,
+    last: Point<Pixels>,
+    start: Point<Pixels>,
+    moved: bool,
+    pan: bool,
+}
+
+struct Screenshot {
+    path: PathBuf,
+    frames: u32,
+}
+
+struct Viewer {
+    board: Option<Arc<Board>>,
+    masks: Option<LayerMasks>,
+    textures: Option<(Arc<Texture>, Arc<Texture>)>,
+    scene: Arc<Scene>,
+    info: Option<BuildInfo>,
+    cache: ModelCache,
+    look: LookOptions,
+    sopts: SceneOptions,
+    cam: Camera,
+    preset: Option<Preset>,
+    bg3d: Bg3D,
+    theme_choice: ThemeChoice,
+    /// Which sidebar sections are open: view, colour, board, measurements, components.
+    open_sections: [bool; 5],
+    /// A short message for the status bar (e.g. picture saved) and when it was set.
+    notice: Option<(String, Instant)>,
+    title: String,
+    axes: bool,
+    selected: Option<usize>,
+    error: Option<String>,
+    view: Rc<RefCell<ViewState>>,
+    drag: Option<Drag>,
+    fast_until: Option<Instant>,
+    version: u64,
+    shot: Option<Screenshot>,
+    /// Sharper texture patches for the part of the board being looked at (top, bottom).
+    detail: [Option<Arc<Detail>>; 2],
+    detail_busy: bool,
+    /// Bumped whenever the board or its look changes, so stale patches are dropped.
+    detail_gen: u64,
+    detail_ver: u64,
+    /// How the 3D view is drawn (solid, with edges, hidden lines, wireframe).
+    style: RenderStyle,
+    /// Clicks on the view pick points for measurements.
+    measure_mode: bool,
+    /// Snap to pads, holes and board corners while measuring.
+    snap: bool,
+    measures: Vec<Measure>,
+    pending: Option<V3>,
+    hover: Option<(V3, bool)>,
+    /// Points worth snapping to, in scene coordinates.
+    snap_points: Vec<V3>,
+    /// Bumped whenever the measurements drawn on the view change.
+    overlay_ver: u64,
+    /// Height of the component list, fitted to the room left in the sidebar.
+    list_h: Rc<std::cell::Cell<f32>>,
+    /// Bottom edge of the sidebar in the window, measured while drawing.
+    sidebar_bottom: Rc<std::cell::Cell<f32>>,
+}
+
+/// The component list never gets shorter than this; the sidebar scrolls instead.
+const LIST_MIN_H: f32 = 220.0;
+
+/// Which part of a board face needs a sharper texture, and how sharp.
+#[derive(Clone, Copy, Debug)]
+struct DetailSpec {
+    side: usize,
+    origin: (f64, f64),
+    wmm: f64,
+    hmm: f64,
+    scale: f64,
+}
+
+/// Largest sharper patch, in texels (about 2900 × 2900).
+const DETAIL_MAX_TEXELS: f64 = 8.5e6;
+/// Sharpest texture density, texels per millimetre.
+const DETAIL_MAX_SCALE: f64 = 320.0;
+
+impl Viewer {
+    fn new(file: Option<PathBuf>, shot: Option<PathBuf>) -> Self {
+        let mut v = Viewer {
+            board: None,
+            masks: None,
+            textures: None,
+            scene: Arc::new(Scene::default()),
+            info: None,
+            cache: ModelCache::default(),
+            look: LookOptions { mask: true, silk: true, copper: true, mask_color: MaskColor::Green },
+            sopts: SceneOptions { components: true, smd: true, tht: true, models: true, silk: None },
+            cam: Camera { target: v3(0.0, 0.0, 0.0), dist: 100.0, yaw: -118.0, pitch: 36.0, perspective: true, fov: 30.0 },
+            preset: Some(Preset::Iso),
+            bg3d: Bg3D::Auto,
+            theme_choice: ThemeChoice::System,
+            open_sections: [true, true, false, false, true],
+            notice: None,
+            title: String::new(),
+            axes: true,
+            selected: None,
+            error: None,
+            view: Rc::new(RefCell::new(ViewState { scale: 1.0, ..Default::default() })),
+            drag: None,
+            fast_until: None,
+            version: 0,
+            shot: shot.map(|path| Screenshot { path, frames: 0 }),
+            detail: [None, None],
+            detail_busy: false,
+            detail_gen: 0,
+            detail_ver: 0,
+            style: RenderStyle::Solid,
+            measure_mode: false,
+            snap: true,
+            measures: Vec::new(),
+            pending: None,
+            hover: None,
+            snap_points: Vec::new(),
+            overlay_ver: 0,
+            list_h: Rc::new(std::cell::Cell::new(380.0)),
+            sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
+        };
+        match file {
+            Some(p) => v.load_path(p),
+            None => v.load_sample(),
+        }
+        v
+    }
+
+    fn load_sample(&mut self) {
+        match pcb::parse_board(&sample::board_text(), "Scheda di esempio") {
+            Ok(b) => self.set_board(b),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn load_path(&mut self, path: PathBuf) {
+        // A KiCad project opens the board that goes with it.
+        let path = dialogs::board_for(&path);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => {
+                self.error = Some(format!("Impossibile aprire {name}: {e}"));
+                if self.board.is_none() {
+                    self.load_sample();
+                }
+                return;
+            }
+        };
+        match pcb::parse_board(&text, &name) {
+            Ok(mut b) => {
+                b.path = Some(path);
+                self.error = None;
+                self.set_board(b);
+            }
+            Err(e) => {
+                self.error = Some(format!("{name}: {e}"));
+                if self.board.is_none() {
+                    self.load_sample();
+                }
+            }
+        }
+    }
+
+    fn set_board(&mut self, board: Board) {
+        self.masks = Some(LayerMasks::build(&board));
+        self.snap_points = snap_points(&board);
+        self.board = Some(Arc::new(board));
+        self.selected = None;
+        self.measures.clear();
+        self.pending = None;
+        self.hover = None;
+        self.overlay_ver += 1;
+        self.rebuild_textures();
+        self.apply_preset(Preset::Iso);
+    }
+
+    fn rebuild_textures(&mut self) {
+        let Some(m) = &self.masks else { return };
+        self.detail = [None, None];
+        self.detail_gen += 1;
+        self.detail_ver += 1;
+        self.textures = Some((Arc::new(texture::compose(m, 0, &self.look)), Arc::new(texture::compose(m, 1, &self.look))));
+        self.rebuild_scene();
+    }
+
+    fn rebuild_scene(&mut self) {
+        let silk = self.look.mask_color.silk();
+        self.sopts.silk = self.look.silk.then(|| [silk[0] as f32 / 255.0, silk[1] as f32 / 255.0, silk[2] as f32 / 255.0]);
+        let (Some(board), Some(m), Some((top, bottom))) = (&self.board, &self.masks, &self.textures) else { return };
+        let (scene, info) = scene::build(board, m, top.clone(), bottom.clone(), &self.sopts, &mut self.cache);
+        self.scene = Arc::new(scene);
+        self.info = Some(info);
+        self.version += 1;
+    }
+
+    fn fit_distance(&self) -> f32 {
+        self.scene.radius / (self.cam.fov.to_radians() / 2.0).sin() * 0.92
+    }
+
+    fn apply_preset(&mut self, p: Preset) {
+        let (yaw, pitch) = p.angles();
+        self.cam.yaw = yaw;
+        self.cam.pitch = pitch;
+        self.cam.target = self.scene.center;
+        self.cam.dist = self.fit_distance();
+        self.preset = Some(p);
+    }
+
+    fn quality(&self) -> usize {
+        let interacting = self.drag.as_ref().map(|d| d.moved).unwrap_or(false)
+            || self.fast_until.map(|t| Instant::now() < t).unwrap_or(false);
+        if interacting || std::env::var_os("KV_MOVING").is_some() {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// The part of the visible board face that would look soft with the normal
+    /// texture, or None when the normal texture is sharp enough.
+    fn wanted_detail(&self) -> Option<DetailSpec> {
+        let board = self.board.as_ref()?;
+        let base = self.masks.as_ref()?.cv;
+        let (w, h) = {
+            let vs = self.view.borrow();
+            let b = vs.bounds?;
+            (f32::from(b.size.width) * vs.scale, f32::from(b.size.height) * vs.scale)
+        };
+        if w < 2.0 || h < 2.0 {
+            return None;
+        }
+        let cam = &self.cam;
+        let b = cam.basis();
+        let t = board.thickness as f32;
+        let side = if b.eye.z >= t * 0.5 { 0 } else { 1 };
+        let plane_z = if side == 0 { t } else { 0.0 };
+        let half = (cam.fov.to_radians() / 2.0).tan();
+        let aspect = w / h;
+        // Where a ray through the screen point (nx, ny in -1..1) meets the face.
+        let hit = |nx: f32, ny: f32| -> (V3, bool) {
+            let (o, d) = if cam.perspective {
+                (b.eye, (b.fwd + b.right * (nx * half * aspect) + b.up * (ny * half)).norm())
+            } else {
+                (b.eye + b.right * (nx * half * aspect * cam.dist) + b.up * (ny * half * cam.dist), b.fwd)
+            };
+            let far = cam.dist * 30.0;
+            if d.z.abs() > 1e-6 {
+                let s = (plane_z - o.z) / d.z;
+                if s > 0.0 && s < far {
+                    return (o + d * s, true);
+                }
+            }
+            let p = o + d * far;
+            (v3(p.x, p.y, plane_z), false)
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for j in 0..=6 {
+            for i in 0..=6 {
+                let (p, _) = hit(i as f32 / 3.0 - 1.0, j as f32 / 3.0 - 1.0);
+                // Back to board millimetres (board y points down).
+                let (bx, by) = (p.x as f64, -p.y as f64);
+                x0 = x0.min(bx);
+                x1 = x1.max(bx);
+                y0 = y0.min(by);
+                y1 = y1.max(by);
+            }
+        }
+        let (centre, centre_hit) = hit(0.0, 0.0);
+        if !centre_hit {
+            return None;
+        }
+        // Texels per millimetre that match the sharp (2× supersampled) picture.
+        let focal = (h * 2.0 / 2.0) / half;
+        let ppm = if cam.perspective { focal / (centre - b.eye).len().max(1e-3) } else { focal / cam.dist.max(1e-3) } as f64;
+        let need = (ppm * 0.8).min(DETAIL_MAX_SCALE);
+        if need <= base.scale * 1.25 {
+            return None;
+        }
+        let mx = (x1 - x0) * 0.08;
+        let my = (y1 - y0) * 0.08;
+        let (bx0, by0) = base.origin;
+        let (bx1, by1) = (bx0 + base.width_mm(), by0 + base.height_mm());
+        let (mut rx0, mut ry0, mut rx1, mut ry1) = ((x0 - mx).max(bx0), (y0 - my).max(by0), (x1 + mx).min(bx1), (y1 + my).min(by1));
+        if rx1 - rx0 < 0.05 || ry1 - ry0 < 0.05 {
+            return None;
+        }
+        // Too big for the budget: keep a square around the centre of the view.
+        let side_mm = DETAIL_MAX_TEXELS.sqrt() / need;
+        let (cx, cy) = (centre.x as f64, -centre.y as f64);
+        if rx1 - rx0 > side_mm {
+            let a = (cx - side_mm / 2.0).clamp(rx0, rx1 - side_mm);
+            (rx0, rx1) = (a, a + side_mm);
+        }
+        if ry1 - ry0 > side_mm {
+            let a = (cy - side_mm / 2.0).clamp(ry0, ry1 - side_mm);
+            (ry0, ry1) = (a, a + side_mm);
+        }
+        Some(DetailSpec { side, origin: (rx0, ry0), wmm: rx1 - rx0, hmm: ry1 - ry0, scale: need })
+    }
+
+    /// Start painting a sharper patch in the background when the view needs one.
+    fn update_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail_busy || self.quality() < 2 {
+            return;
+        }
+        let Some(want) = self.wanted_detail() else { return };
+        if let Some(d) = &self.detail[want.side] {
+            let eps = 0.02;
+            let covers = d.origin.0 <= want.origin.0 + eps
+                && d.origin.1 <= want.origin.1 + eps
+                && d.origin.0 + d.wmm >= want.origin.0 + want.wmm - eps
+                && d.origin.1 + d.hmm >= want.origin.1 + want.hmm - eps;
+            if covers && d.scale >= want.scale * 0.8 && d.scale <= want.scale * 2.5 {
+                return;
+            }
+        }
+        let (Some(board), Some(m)) = (self.board.clone(), self.masks.as_ref()) else { return };
+        let base: Canvas2D = m.cv;
+        let look = self.look;
+        let gen = self.detail_gen;
+        self.detail_busy = true;
+        cx.spawn(async move |this, cx| {
+            let d = cx
+                .background_executor()
+                .spawn(async move { Detail::build(&board, &base, want.side, &look, want.origin, want.wmm, want.hmm, want.scale) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.detail_busy = false;
+                if v.detail_gen == gen {
+                    v.detail[want.side] = Some(Arc::new(d));
+                    v.detail_ver += 1;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick(&self, pos: Point<Pixels>) -> Option<u32> {
+        let vs = self.view.borrow();
+        let b = vs.bounds?;
+        let f = vs.frame.as_ref()?;
+        let x = (f32::from(pos.x - b.origin.x) * vs.scale) as isize;
+        let y = (f32::from(pos.y - b.origin.y) * vs.scale) as isize;
+        if x < 0 || y < 0 {
+            return None;
+        }
+        f.id_at(x as usize, y as usize)
+    }
+
+    /// The 3D point under the mouse, snapped to a nearby pad, hole or board
+    /// corner when snapping is on. The flag tells whether it snapped.
+    fn pick3d(&self, pos: Point<Pixels>) -> Option<(V3, bool)> {
+        let vs = self.view.borrow();
+        let b = vs.bounds?;
+        let f = vs.frame.as_ref()?;
+        let cam = vs.key.as_ref()?.cam;
+        let x = f32::from(pos.x - b.origin.x) * vs.scale;
+        let y = f32::from(pos.y - b.origin.y) * vs.scale;
+        if x < 0.0 || y < 0.0 || x >= f.w as f32 || y >= f.h as f32 {
+            return None;
+        }
+        let hit = f.point_at(&cam, x as usize, y as usize);
+        if self.snap {
+            let radius = 14.0 * vs.scale;
+            let eye = cam.basis().eye;
+            let tol = 0.4 + cam.units_per_pixel(f.h as f32) * 3.0;
+            let mut best: Option<(f32, V3)> = None;
+            for &p in &self.snap_points {
+                let Some((sx, sy)) = render::project(&cam, f.w, f.h, p) else { continue };
+                let d2 = (sx - x).powi(2) + (sy - y).powi(2);
+                if d2 > radius * radius || best.map(|(bd, _)| d2 >= bd).unwrap_or(false) {
+                    continue;
+                }
+                // Skip points hidden behind something else.
+                if sx >= 0.0 && sy >= 0.0 {
+                    if let Some(q) = f.point_at(&cam, sx as usize, sy as usize) {
+                        if (q - p).len() > tol && (q - eye).len() < (p - eye).len() {
+                            continue;
+                        }
+                    }
+                }
+                best = Some((d2, p));
+            }
+            if let Some((_, p)) = best {
+                return Some((p, true));
+            }
+        }
+        hit.map(|p| (p, false))
+    }
+
+    /// A click while measuring: first point, then second point of a measurement.
+    fn measure_click(&mut self, pos: Point<Pixels>) {
+        let Some((p, _)) = self.pick3d(pos) else { return };
+        match self.pending.take() {
+            None => self.pending = Some(p),
+            Some(a) => {
+                if (p - a).len() > 1e-4 {
+                    self.measures.push(Measure { a, b: p });
+                } else {
+                    self.pending = Some(a);
+                }
+            }
+        }
+        self.overlay_ver += 1;
+    }
+
+    fn set_measure_mode(&mut self, on: bool) {
+        self.measure_mode = on;
+        self.pending = None;
+        self.hover = None;
+        self.overlay_ver += 1;
+        if on {
+            self.open_sections[3] = true;
+        }
+    }
+
+    fn clear_measures(&mut self) {
+        self.measures.clear();
+        self.pending = None;
+        self.overlay_ver += 1;
+    }
+
+    fn overlay_data(&self) -> OverlayData {
+        OverlayData {
+            measures: self.measures.clone(),
+            pending: if self.measure_mode { self.pending } else { None },
+            hover: if self.measure_mode { self.hover } else { None },
+        }
+    }
+
+    fn viewport_height(&self) -> f32 {
+        self.view.borrow().bounds.map(|b| f32::from(b.size.height)).unwrap_or(600.0)
+    }
+
+    fn on_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let pan = ev.button != MouseButton::Left || ev.modifiers.shift;
+        self.drag = Some(Drag { button: ev.button, last: ev.position, start: ev.position, moved: false, pan });
+        if ev.button == MouseButton::Left && ev.click_count == 2 && !self.measure_mode {
+            // Double click: centre on a component, or fit the board.
+            match self.pick(ev.position) {
+                Some(id) if id > 0 => {
+                    if let Some(fp) = self.board.as_ref().and_then(|b| b.footprints.get(id as usize - 1)) {
+                        let z = if fp.back { 0.0 } else { self.board.as_ref().map(|b| b.thickness as f32).unwrap_or(1.6) };
+                        self.cam.target = v3(fp.pos.0 as f32, -fp.pos.1 as f32, z);
+                        self.cam.dist = (self.fit_distance() * 0.35).max(8.0);
+                        self.selected = Some(id as usize - 1);
+                    }
+                }
+                _ => {
+                    self.cam.target = self.scene.center;
+                    self.cam.dist = self.fit_distance();
+                }
+            }
+            self.drag = None;
+            cx.notify();
+        }
+    }
+
+    fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.measure_mode && self.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
+            let hover = self.pick3d(ev.position);
+            if hover != self.hover {
+                self.hover = hover;
+                self.overlay_ver += 1;
+                cx.notify();
+            }
+        }
+        let Some(d) = &mut self.drag else { return };
+        if ev.pressed_button != Some(d.button) {
+            self.end_drag(cx);
+            return;
+        }
+        let dx = f32::from(ev.position.x - d.last.x);
+        let dy = f32::from(ev.position.y - d.last.y);
+        let total = (f32::from(ev.position.x - d.start.x)).abs() + (f32::from(ev.position.y - d.start.y)).abs();
+        if total > 3.0 {
+            d.moved = true;
+        }
+        d.last = ev.position;
+        let pan = d.pan;
+        if pan {
+            let upp = self.cam.units_per_pixel(self.viewport_height());
+            let b = self.cam.basis();
+            self.cam.target = self.cam.target - b.right * (dx * upp) + b.up * (dy * upp);
+        } else {
+            self.cam.yaw -= dx * 0.4;
+            self.cam.pitch = (self.cam.pitch + dy * 0.4).clamp(-90.0, 90.0);
+            self.preset = None;
+        }
+        cx.notify();
+    }
+
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.drag.take() {
+            if !d.moved && self.measure_mode {
+                match d.button {
+                    MouseButton::Left => self.measure_click(d.start),
+                    _ if self.pending.is_some() => {
+                        self.pending = None;
+                        self.overlay_ver += 1;
+                    }
+                    _ => {}
+                }
+            } else if !d.moved && d.button == MouseButton::Left {
+                self.selected = match self.pick(d.start) {
+                    Some(id) if id > 0 => Some(id as usize - 1),
+                    _ => None,
+                };
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let dy = f32::from(ev.delta.pixel_delta(px(24.0)).y);
+        let factor = (-dy * 0.0025).exp();
+        let r = self.scene.radius.max(1.0);
+        self.cam.dist = (self.cam.dist / factor).clamp(r * 0.03, r * 30.0);
+        self.fast_until = Some(Instant::now() + Duration::from_millis(220));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(260)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn board_dir(&self) -> Option<PathBuf> {
+        self.board.as_ref().and_then(|b| b.path.as_ref()).and_then(|p| p.parent()).map(|p| p.to_path_buf())
+    }
+
+    /// Open a board or project, with the Windows dialog filtered to KiCad files.
+    fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(windows) {
+            let owner = window_handle(window);
+            let dir = self.board_dir();
+            let task = cx.background_executor().spawn(async move { dialogs::open_board(owner, dir.as_deref()) });
+            cx.spawn(async move |this, cx| {
+                if let Some(p) = task.await {
+                    let _ = this.update(cx, |v, cx| {
+                        v.load_path(p);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Apri scheda KiCad".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(p) = paths.into_iter().next() {
+                    let _ = this.update(cx, |v, cx| {
+                        v.load_path(p);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn bg_dark(&self, cx: &App) -> bool {
+        match self.bg3d {
+            Bg3D::Auto => cx.theme().is_dark(),
+            Bg3D::Light => false,
+            Bg3D::Dark => true,
+        }
+    }
+
+    fn set_theme(&mut self, choice: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_choice = choice;
+        apply_theme(choice, window, cx);
+        cx.notify();
+    }
+
+    fn notify_user(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.notice = Some((text.into(), Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(7)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Save a picture of the current 3D view as PNG or JPEG. `factor` enlarges
+    /// it beyond the window size.
+    fn save_picture(&mut self, factor: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (w, h) = {
+            let vs = self.view.borrow();
+            match vs.bounds {
+                Some(b) => ((f32::from(b.size.width) * vs.scale).round() as usize, (f32::from(b.size.height) * vs.scale).round() as usize),
+                None => (1600, 1000),
+            }
+        };
+        let (w, h) = (w.max(16) * factor, h.max(16) * factor);
+        let stem = self
+            .board
+            .as_ref()
+            .map(|b| b.name.trim_end_matches(".kicad_pcb").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "scheda".into());
+        let name = format!("{stem}-vista-3d.png");
+        let owner = window_handle(window);
+        let dir = self.board_dir();
+        let dark = self.bg_dark(cx);
+        let ui_scale = self.view.borrow().scale.max(1.0) * factor as f32;
+        let mut opts = screen_options(self.style, dark, if factor > 1 { 2 } else { 3 }, ui_scale);
+        opts.highlight = self.selected.map(|i| i as u32 + 1);
+        opts.axes = self.axes;
+        let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
+        let marks = OverlayData { measures: self.measures.clone(), ..Default::default() };
+        let task = cx.background_executor().spawn(async move {
+            let (path, kind) = dialogs::save_image(owner, dir.as_deref(), &name)?;
+            let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
+            marks.draw(&mut frame.bgra, w, h, &cam, ui_scale);
+            Some((path.clone(), write_picture(&path, kind, frame)))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some((path, result)) = task.await {
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = this.update(cx, |v, cx| match result {
+                    Ok(()) => v.notify_user(format!("Immagine salvata: {file} ({w}×{h})"), cx),
+                    Err(e) => v.notify_user(format!("Salvataggio non riuscito: {e}"), cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Make an A4 drawing sheet with a title block and save it as PDF, PNG or JPG.
+    fn export_sheet(&mut self, layout: SheetLayout, window: &mut Window, cx: &mut Context<Self>) {
+        let stem = self
+            .board
+            .as_ref()
+            .map(|b| b.name.trim_end_matches(".kicad_pcb").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "scheda".into());
+        let name = format!("{stem}-tavola-A4.pdf");
+        let owner = window_handle(window);
+        let dir = self.board_dir();
+        let job = sheet::SheetJob {
+            scene: self.scene.clone(),
+            details: self.detail.to_vec(),
+            cam: self.cam,
+            layout,
+            style: self.style,
+            measures: self.measures.clone(),
+            highlight: self.selected.map(|i| i as u32 + 1),
+            info: sheet_info(self.board.as_deref()),
+        };
+        let task = cx.background_executor().spawn(async move {
+            let (path, kind) = dialogs::save_sheet(owner, dir.as_deref(), &name)?;
+            let page = sheet::compose(&job);
+            Some((path.clone(), sheet::save(page, &path, kind)))
+        });
+        self.notify_user("Preparazione della tavola A4…", cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| match result {
+                Some((path, Ok(()))) => {
+                    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    v.notify_user(format!("Tavola A4 salvata: {file}"), cx)
+                }
+                Some((_, Err(e))) => v.notify_user(format!("Salvataggio non riuscito: {e}"), cx),
+                None => {
+                    v.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reload(&mut self) {
+        match self.board.as_ref().and_then(|b| b.path.clone()) {
+            Some(p) => self.load_path(p),
+            None => self.load_sample(),
+        }
+    }
+}
+
+/// Points a measurement can snap to: pad and via centres on each copper
+/// face, and the corners of the board outline (scene coordinates: y up).
+fn snap_points(board: &Board) -> Vec<V3> {
+    let t = board.thickness as f32;
+    let at = |p: pcb::P, z: f32| v3(p.0 as f32, -p.1 as f32, z);
+    let mut pts = Vec::new();
+    for fp in &board.footprints {
+        for pad in &fp.pads {
+            let all = pad.on("*.Cu") || pad.drill.is_some();
+            if all || pad.on("F.Cu") {
+                pts.push(at(pad.pos, t));
+            }
+            if all || pad.on("B.Cu") {
+                pts.push(at(pad.pos, 0.0));
+            }
+        }
+    }
+    for via in &board.vias {
+        pts.push(at(via.pos, t));
+        pts.push(at(via.pos, 0.0));
+    }
+    for ring in &board.outline {
+        for &p in ring {
+            pts.push(at(p, t));
+            pts.push(at(p, 0.0));
+        }
+    }
+    pts
+}
+
+/// Facts about the board for the title block of a drawing sheet.
+fn sheet_info(board: Option<&Board>) -> sheet::SheetInfo {
+    let Some(b) = board else {
+        return sheet::SheetInfo { date: sheet::today(), thickness: 1.6, ..Default::default() };
+    };
+    let name = b.name.clone();
+    sheet::SheetInfo {
+        title: if b.title.is_empty() { name.trim_end_matches(".kicad_pcb").to_string() } else { b.title.clone() },
+        file: name,
+        rev: b.rev.clone(),
+        date: if b.date.is_empty() { sheet::today() } else { b.date.clone() },
+        company: b.company.clone(),
+        comment: b.comments.iter().find(|c| !c.is_empty()).cloned().unwrap_or_default(),
+        board_size: (b.bbox.w() as f32, b.bbox.h() as f32),
+        board_min: (b.bbox.min.0 as f32, -b.bbox.max.1 as f32),
+        board_max: (b.bbox.max.0 as f32, -b.bbox.min.1 as f32),
+        thickness: b.thickness as f32,
+    }
+}
+
+fn bg_colors(dark: bool) -> ([f32; 3], [f32; 3]) {
+    if dark {
+        ([0.25, 0.28, 0.34], [0.10, 0.11, 0.14])
+    } else {
+        ([0.93, 0.94, 0.97], [0.66, 0.70, 0.78])
+    }
+}
+
+/// Write a rendered frame (BGRA) as PNG or JPEG.
+fn write_picture(path: &std::path::Path, kind: dialogs::ImageKind, frame: render::Frame) -> Result<(), String> {
+    let mut rgba = frame.bgra;
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let img = image::RgbaImage::from_raw(frame.w as u32, frame.h as u32, rgba).ok_or("immagine non valida")?;
+    match kind {
+        dialogs::ImageKind::Png => img.save_with_format(path, image::ImageFormat::Png).map_err(|e| e.to_string()),
+        dialogs::ImageKind::Jpeg => {
+            let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+            let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 92);
+            enc.encode_image(&rgb).map_err(|e| e.to_string())
+        }
+        dialogs::ImageKind::Pdf => Err("per il PDF usa l'esportazione della tavola A4".into()),
+    }
+}
+
+/// The native window handle, for making file dialogs belong to the window.
+fn window_handle(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        #[cfg(windows)]
+        Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(windows)]
+fn send_to_back(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    if let Ok(h) = HasWindowHandle::window_handle(window) {
+        if let RawWindowHandle::Win32(w) = h.as_raw() {
+            unsafe {
+                SetWindowPos(w.hwnd.get() as _, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn send_to_back(_: &Window) {}
+
+fn info_row(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .justify_between()
+        .gap_2()
+        .text_sm()
+        .child(div().text_color(cx.theme().muted_foreground).child(label.into()))
+        .child(div().child(value.into()))
+}
+
+fn mask_swatch(c: MaskColor) -> Hsla {
+    let (a, _) = c.rgb();
+    rgb(((a[0] as u32) << 16) | ((a[1] as u32) << 8) | a[2] as u32).into()
+}
+
+impl Viewer {
+    /// The classic Windows-style menu row: File, Vista, Aspetto, Aiuto.
+    fn render_menubar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let view = cx.entity().downgrade();
+        // Wrap a viewer action as a menu click handler.
+        fn act(view: &WeakEntity<Viewer>, f: impl Fn(&mut Viewer, &mut Window, &mut Context<Viewer>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+            let view = view.clone();
+            move |_, window, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    f(v, window, cx);
+                    cx.notify();
+                });
+            }
+        }
+        let has_board = self.board.is_some();
+        let (preset, persp, axes, tc, bg) = (self.preset, self.cam.perspective, self.axes, self.theme_choice, self.bg3d);
+        let (style, measuring, snap, n_measures) = (self.style, self.measure_mode, self.snap, self.measures.len());
+
+        let file = {
+            let view = view.clone();
+            Button::new("menu-file").label("File").small().ghost().dropdown_menu(move |menu, _, _| {
+                menu.min_w(px(280.0))
+                    .item(PopupMenuItem::new("Apri scheda o progetto…").icon(IconName::FolderOpen).on_click(act(&view, |v, w, cx| v.open_dialog(w, cx))))
+                    .item(PopupMenuItem::new("Ricarica").icon(IconName::RefreshCw).on_click(act(&view, |v, _, _| v.reload())))
+                    .item(PopupMenuItem::new("Apri scheda di esempio").icon(IconName::File).on_click(act(&view, |v, _, _| {
+                        v.error = None;
+                        v.load_sample();
+                    })))
+                    .separator()
+                    .item(PopupMenuItem::new("Salva immagine della vista…").icon(IconName::Frame).disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(1, w, cx))))
+                    .item(PopupMenuItem::new("Salva immagine ad alta risoluzione (2×)…").disabled(!has_board).on_click(act(&view, |v, w, cx| v.save_picture(2, w, cx))))
+                    .separator()
+                    .label("Tavola A4 con cartiglio (PDF, PNG o JPG)")
+                    .item(PopupMenuItem::new("Esporta tavola A4: vista attuale…").icon(Lucide::Printer).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::CurrentView, w, cx))))
+                    .item(PopupMenuItem::new("Esporta tavola A4: quattro viste in scala…").icon(Lucide::LayoutGrid).disabled(!has_board).on_click(act(&view, |v, w, cx| v.export_sheet(SheetLayout::FourViews, w, cx))))
+                    .separator()
+                    .item(PopupMenuItem::new("Esci").icon(IconName::WindowClose).on_click(|_, _, cx| cx.quit()))
+            })
+        };
+        let vista = {
+            let view = view.clone();
+            Button::new("menu-view").label("Vista").small().ghost().dropdown_menu(move |menu, _, _| {
+                let mut m = menu.min_w(px(220.0));
+                for p in Preset::ALL {
+                    m = m.item(PopupMenuItem::new(p.label()).checked(preset == Some(p)).on_click(act(&view, move |v, _, _| v.apply_preset(p))));
+                }
+                m = m.separator()
+                    .item(PopupMenuItem::new("Adatta alla finestra").icon(IconName::Maximize).on_click(act(&view, |v, _, _| {
+                        v.cam.target = v.scene.center;
+                        v.cam.dist = v.fit_distance();
+                    })))
+                    .separator()
+                    .item(PopupMenuItem::new("Prospettiva").checked(persp).on_click(act(&view, |v, _, _| v.cam.perspective = !v.cam.perspective)))
+                    .item(PopupMenuItem::new("Mostra assi").checked(axes).on_click(act(&view, |v, _, _| v.axes = !v.axes)));
+                m = m.separator().label("Stile di disegno");
+                for s in RenderStyle::ALL {
+                    m = m.item(PopupMenuItem::new(s.label()).checked(style == s).on_click(act(&view, move |v, _, _| v.style = s)));
+                }
+                m.separator()
+                    .label("Misure")
+                    .item(PopupMenuItem::new("Modalità misura").icon(Lucide::Ruler).checked(measuring).on_click(act(&view, move |v, _, _| v.set_measure_mode(!measuring))))
+                    .item(PopupMenuItem::new("Aggancia a piazzole e spigoli").icon(Lucide::Magnet).checked(snap).on_click(act(&view, |v, _, _| v.snap = !v.snap)))
+                    .item(PopupMenuItem::new("Cancella tutte le misure").icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&view, |v, _, _| v.clear_measures())))
+            })
+        };
+        let aspetto = {
+            let view = view.clone();
+            Button::new("menu-look").label("Aspetto").small().ghost().dropdown_menu(move |menu, _, _| {
+                let mut m = menu.min_w(px(220.0)).label("Tema");
+                for (label, c, icon) in [("Come il sistema", ThemeChoice::System, IconName::Settings), ("Chiaro", ThemeChoice::Light, IconName::Sun), ("Scuro", ThemeChoice::Dark, IconName::Moon)] {
+                    m = m.item(PopupMenuItem::new(label).icon(icon).checked(tc == c).on_click(act(&view, move |v, w, cx| v.set_theme(c, w, cx))));
+                }
+                m = m.separator().label("Sfondo della vista 3D");
+                for (label, b) in [("Segue il tema", Bg3D::Auto), ("Chiaro", Bg3D::Light), ("Scuro", Bg3D::Dark)] {
+                    m = m.item(PopupMenuItem::new(label).checked(bg == b).on_click(act(&view, move |v, _, _| v.bg3d = b)));
+                }
+                m
+            })
+        };
+        let aiuto = Button::new("menu-help").label("Aiuto").small().ghost().dropdown_menu(move |menu, _, _| {
+            menu.min_w(px(300.0))
+                .label("Comandi del mouse")
+                .item(PopupMenuItem::new("Tasto sinistro: ruota la scheda").disabled(true))
+                .item(PopupMenuItem::new("Tasto destro o Maiusc: sposta").disabled(true))
+                .item(PopupMenuItem::new("Rotella: avvicina / allontana").disabled(true))
+                .item(PopupMenuItem::new("Doppio clic: centra un componente").disabled(true))
+                .label("Modalità misura")
+                .item(PopupMenuItem::new("Clic: primo punto, poi secondo punto").disabled(true))
+                .item(PopupMenuItem::new("Tasto destro: annulla il punto iniziato").disabled(true))
+                .separator()
+                .label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
+        });
+
+        let name = self.board.as_ref().map(|b| b.name.clone()).unwrap_or_default();
+        // The window has no system title bar: this row is the title bar, can be
+        // dragged to move the window, and ends with minimise, maximise and close.
+        let row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pr_2()
+            .gap_0p5()
+            .items_center()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .px_2()
+                    .mr_2()
+                    .items_center()
+                    .child(Icon::new(IconName::Cpu).small().text_color(theme.primary))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(APP_NAME)),
+            )
+            .child(file)
+            .child(vista)
+            .child(aspetto)
+            .child(aiuto)
+            .child(div().flex_1())
+            .child(div().text_xs().text_color(theme.muted_foreground).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name));
+        TitleBar::new().child(row)
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut views = h_flex().gap_0p5().p_0p5().rounded_md().bg(theme.secondary);
+        for p in Preset::ALL {
+            let active = self.preset == Some(p);
+            views = views.child(
+                Button::new(SharedString::from(format!("view-{}", p.label())))
+                    .label(p.label())
+                    .small()
+                    .when(active, |b| b.primary())
+                    .when(!active, |b| b.ghost())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_preset(p);
+                        cx.notify();
+                    })),
+            );
+        }
+        let border = theme.border;
+        let sep = move || div().w(px(1.0)).h(px(22.0)).mx_1().bg(border);
+        h_flex()
+            .h(px(44.0))
+            .px_3()
+            .gap_1()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .child(
+                Button::new("open")
+                    .icon(IconName::FolderOpen)
+                    .label("Apri…")
+                    .small()
+                    .primary()
+                    .tooltip("Apri una scheda (.kicad_pcb) o un progetto (.kicad_pro)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),
+            )
+            .child(
+                Button::new("reload")
+                    .icon(IconName::RefreshCw)
+                    .small()
+                    .ghost()
+                    .tooltip("Ricarica la scheda dal file")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("snap")
+                    .icon(IconName::Frame)
+                    .label("Salva immagine")
+                    .small()
+                    .ghost()
+                    .tooltip("Salva la vista attuale come PNG o JPG")
+                    .on_click(cx.listener(|this, _, window, cx| this.save_picture(1, window, cx))),
+            )
+            .child(sep())
+            .child(views)
+            .child(sep())
+            .child(
+                Button::new("fit")
+                    .icon(IconName::Maximize)
+                    .label("Adatta")
+                    .small()
+                    .ghost()
+                    .tooltip("Mostra tutta la scheda")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.cam.target = this.scene.center;
+                        this.cam.dist = this.fit_distance();
+                        cx.notify();
+                    })),
+            )
+            .child(sep())
+            .child({
+                let view = cx.entity().downgrade();
+                let current = self.style;
+                Button::new("style")
+                    .icon(Lucide::Cuboid)
+                    .label(current.label())
+                    .small()
+                    .ghost()
+                    .tooltip("Stile di disegno: solido, con spigoli, linee nascoste o wireframe")
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut m = menu.min_w(px(200.0));
+                        for s in RenderStyle::ALL {
+                            let view = view.clone();
+                            m = m.item(PopupMenuItem::new(s.label()).checked(current == s).on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |v, cx| {
+                                    v.style = s;
+                                    cx.notify();
+                                });
+                            }));
+                        }
+                        m
+                    })
+            })
+            .child(
+                Button::new("measure")
+                    .icon(Lucide::Ruler)
+                    .label("Misura")
+                    .small()
+                    .when(self.measure_mode, |b| b.primary())
+                    .when(!self.measure_mode, |b| b.ghost())
+                    .tooltip("Clic su due punti della scheda per misurarne la distanza")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_measure_mode(!this.measure_mode);
+                        cx.notify();
+                    })),
+            )
+            .child({
+                let view = cx.entity().downgrade();
+                Button::new("sheet")
+                    .icon(Lucide::Printer)
+                    .label("Tavola A4")
+                    .small()
+                    .ghost()
+                    .tooltip("Esporta un foglio A4 con cartiglio (PDF, PNG o JPG)")
+                    .dropdown_menu(move |menu, _, _| {
+                        let (v1, v2) = (view.clone(), view.clone());
+                        menu.min_w(px(240.0))
+                            .item(PopupMenuItem::new("Vista attuale…").on_click(move |_, w, cx| {
+                                let _ = v1.update(cx, |v, cx| v.export_sheet(SheetLayout::CurrentView, w, cx));
+                            }))
+                            .item(PopupMenuItem::new("Quattro viste in scala…").on_click(move |_, w, cx| {
+                                let _ = v2.update(cx, |v, cx| v.export_sheet(SheetLayout::FourViews, w, cx));
+                            }))
+                    })
+            })
+            .child(div().flex_1())
+            .when_some(self.error.clone(), |el, e| el.child(Tag::danger().child(e)))
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let look = self.look;
+        let so = self.sopts;
+
+        let toggles = v_flex()
+            .gap_2()
+            .child(Switch::new("sw-comp").label("Componenti").checked(so.components).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.sopts.components = *v;
+                this.rebuild_scene();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-smd").label("Componenti SMD").checked(so.smd).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.sopts.smd = *v;
+                this.rebuild_scene();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-tht").label("Componenti a foro passante").checked(so.tht).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.sopts.tht = *v;
+                this.rebuild_scene();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-models").label("Modelli 3D (STEP / WRL)").checked(so.models).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.sopts.models = *v;
+                this.rebuild_scene();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-silk").label("Serigrafia").checked(look.silk).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.look.silk = *v;
+                this.rebuild_textures();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-mask").label("Maschera di saldatura").checked(look.mask).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.look.mask = *v;
+                this.rebuild_textures();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-cu").label("Rame").checked(look.copper).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.look.copper = *v;
+                this.rebuild_textures();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-persp").label("Prospettiva").checked(self.cam.perspective).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.cam.perspective = *v;
+                cx.notify();
+            })))
+            .child(Switch::new("sw-axes").label("Assi").checked(self.axes).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.axes = *v;
+                cx.notify();
+            })));
+
+        let mut swatches = h_flex().gap_1p5().flex_wrap();
+        for c in MaskColor::ALL {
+            let active = look.mask_color == c;
+            swatches = swatches.child(
+                div()
+                    .id(SharedString::from(format!("mask-{}", c.label())))
+                    .size(px(28.0))
+                    .rounded_full()
+                    .bg(mask_swatch(c))
+                    .border_2()
+                    .border_color(if active { theme.primary } else { theme.border })
+                    .when(active, |d| d.shadow_md())
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.look.mask_color = c;
+                        this.rebuild_textures();
+                        cx.notify();
+                    })),
+            );
+        }
+        let colors = v_flex().gap_2().child(swatches).child(div().text_xs().text_color(theme.muted_foreground).child(look.mask_color.label()));
+
+        let mut info = v_flex().gap_1p5();
+        if let Some(b) = &self.board {
+            let holes: usize = b.footprints.iter().map(|f| f.pads.iter().filter(|p| p.drill.is_some()).count()).sum::<usize>() + b.vias.len();
+            let (loaded, with_models) = self
+                .info
+                .as_ref()
+                .map(|i| (i.models_loaded, i.status.iter().filter(|s| matches!(s, ModelStatus::Loaded(_) | ModelStatus::Missing)).count()))
+                .unwrap_or((0, 0));
+            info = info
+                .child(info_row("Titolo", if b.title.is_empty() { b.name.clone() } else { b.title.clone() }, cx))
+                .child(info_row("Dimensioni", format!("{:.1} × {:.1} mm", b.bbox.w(), b.bbox.h()), cx))
+                .child(info_row("Spessore", format!("{:.2} mm", b.thickness), cx))
+                .child(info_row("Strati di rame", b.copper_layers.max(1).to_string(), cx))
+                .child(info_row("Componenti", b.footprints.len().to_string(), cx))
+                .child(info_row("Piste", b.track_count.to_string(), cx))
+                .child(info_row("Vie / fori", format!("{} / {}", b.vias.len(), holes), cx))
+                .child(info_row("Modelli 3D trovati", format!("{loaded} di {with_models}"), cx));
+            if b.outline_estimated {
+                info = info.child(div().text_xs().text_color(theme.warning).child("Contorno non trovato: forma stimata"));
+            }
+        }
+
+        let mut list = v_flex().gap_0p5().pr_3();
+        let count = self.board.as_ref().map(|b| b.footprints.len()).unwrap_or(0);
+        if let Some(b) = &self.board {
+            let mut order: Vec<usize> = (0..b.footprints.len()).collect();
+            order.sort_by(|a, c| natural_key(&b.footprints[*a].reference).cmp(&natural_key(&b.footprints[*c].reference)));
+            for i in order {
+                let fp = &b.footprints[i];
+                let sel = self.selected == Some(i);
+                list = list.child(
+                    h_flex()
+                        .id(("fp", i))
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .rounded_md()
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(sel, |d| d.bg(theme.list_active))
+                        .hover(|d| d.bg(theme.list_hover))
+                        .child(div().w(px(52.0)).font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
+                        .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
+                        .when(fp.back, |d| d.child(Tag::secondary().xsmall().child("sotto")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = if this.selected == Some(i) { None } else { Some(i) };
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        // The component list scrolls on its own, with a scrollbar that can be dragged.
+        // It is as tall as the room left at the bottom of the sidebar: a probe
+        // measures where the list starts and resizes it on the next frame.
+        let list_h = self.list_h.clone();
+        let sidebar_bottom = self.sidebar_bottom.clone();
+        let weak = cx.entity().downgrade();
+        let probe = canvas(
+            |bounds, _, _| bounds,
+            move |_, bounds: Bounds<Pixels>, window, _| {
+                let bottom = sidebar_bottom.get();
+                if bottom <= 0.0 {
+                    return;
+                }
+                // Room under the list for the panel padding and the item border.
+                let target = (bottom - f32::from(bounds.origin.y) - 14.0).max(LIST_MIN_H).floor();
+                if (target - list_h.get()).abs() > 1.0 {
+                    list_h.set(target);
+                    let weak = weak.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let list = div().relative().w_full().h(px(self.list_h.get())).child(probe).child(
+            div()
+                .id("component-list")
+                .size_full()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .p_1()
+                .overflow_y_scrollbar()
+                .child(list),
+        );
+
+        // Measurements: mode switches, the list with steps along each axis, delete buttons.
+        let mut mlist = v_flex().gap_1();
+        for (i, m) in self.measures.iter().enumerate() {
+            let (dx, dy, dz) = m.deltas();
+            mlist = mlist.child(
+                h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}.  {}", i + 1, m.label())))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("ΔX {dx:.2}  ΔY {dy:.2}  ΔZ {dz:.2}"))),
+                    )
+                    .child(Button::new(("del-measure", i)).icon(Lucide::Trash).xsmall().ghost().tooltip("Elimina questa misura").on_click(cx.listener(move |this, _, _, cx| {
+                        if i < this.measures.len() {
+                            this.measures.remove(i);
+                            this.overlay_ver += 1;
+                        }
+                        cx.notify();
+                    }))),
+            );
+        }
+        let hint_text = if !self.measure_mode {
+            "Attiva la modalità misura, poi fai clic su due punti della scheda."
+        } else if self.pending.is_some() {
+            "Fai clic sul secondo punto (tasto destro per annullare)."
+        } else {
+            "Fai clic sul primo punto. Puoi ancora ruotare trascinando."
+        };
+        let measures = v_flex()
+            .gap_2()
+            .child(Switch::new("sw-measure").label("Modalità misura").checked(self.measure_mode).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.set_measure_mode(*v);
+                cx.notify();
+            })))
+            .child(Switch::new("sw-snap").label("Aggancia a piazzole, fori e spigoli").checked(self.snap).small().on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.snap = *v;
+                cx.notify();
+            })))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(hint_text))
+            .child(mlist)
+            .when(!self.measures.is_empty(), |el| {
+                el.child(Button::new("clear-measures").icon(Lucide::Trash).label("Cancella tutte").small().outline().on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_measures();
+                    cx.notify();
+                })))
+            });
+        let n_measures = self.measures.len();
+
+        let view = cx.entity().downgrade();
+        let open = self.open_sections;
+        let title = |icon: Icon, text: String| h_flex().gap_2().items_center().child(icon.small()).child(div().font_weight(FontWeight::SEMIBOLD).child(text));
+        let accordion = Accordion::new("sidebar-sections")
+            .multiple(true)
+            .bordered(false)
+            .w_full()
+            .h_auto()
+            .item(|it| it.open(open[0]).accessibility_label("Visualizza").title(title(Icon::new(IconName::Eye), "Visualizza".into())).child(toggles))
+            .item(|it| it.open(open[1]).accessibility_label("Colore maschera").title(title(Icon::new(IconName::Palette), "Colore maschera".into())).child(colors))
+            .item(|it| it.open(open[2]).accessibility_label("Scheda").title(title(Icon::new(IconName::Info), "Scheda".into())).child(info))
+            .item(|it| it.open(open[3]).accessibility_label("Misure").title(title(Icon::from(Lucide::Ruler), format!("Misure ({n_measures})"))).child(measures))
+            .item(|it| it.open(open[4]).accessibility_label("Componenti").title(title(Icon::new(IconName::Cpu), format!("Componenti ({count})"))).child(list))
+            .on_toggle_click(move |indices, _, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    v.open_sections = [0, 1, 2, 3, 4].map(|i| indices.contains(&i));
+                    cx.notify();
+                });
+            });
+
+        v_flex()
+            .w(px(300.0))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child({
+                        // Remembers where the sidebar ends, for sizing the component list.
+                        let bottom = self.sidebar_bottom.clone();
+                        canvas(move |bounds, _, _| bottom.set(f32::from(bounds.origin.y + bounds.size.height)), |_, _, _, _| {})
+                            .absolute()
+                            .size_full()
+                    })
+                    .child(div().id("sidebar-scroll").size_full().px_1().overflow_y_scrollbar().child(accordion)),
+            )
+    }
+
+    fn render_selection(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let i = self.selected?;
+        let b = self.board.as_ref()?;
+        let fp = b.footprints.get(i)?;
+        let theme = cx.theme();
+        let model = match self.info.as_ref().and_then(|inf| inf.status.get(i)) {
+            Some(ModelStatus::Loaded(p)) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            Some(ModelStatus::Missing) => "file non trovato (blocco semplice)".to_string(),
+            Some(ModelStatus::Box) => "nessuno (blocco semplice)".to_string(),
+            _ => "nessuno".to_string(),
+        };
+        let lib = fp.lib.split(':').next_back().unwrap_or(&fp.lib).to_string();
+        Some(
+            v_flex()
+                .absolute()
+                .top_3()
+                .right_3()
+                .w(px(300.0))
+                .p_3()
+                .gap_1p5()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_lg()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_lg().font_weight(FontWeight::BOLD).child(fp.reference.clone()))
+                        .child(Button::new("close-sel").label("Chiudi").xsmall().ghost().on_click(cx.listener(|this, _, _, cx| {
+                            this.selected = None;
+                            cx.notify();
+                        }))),
+                )
+                .child(info_row("Valore", fp.value.clone(), cx))
+                .child(info_row("Impronta", lib, cx))
+                .child(info_row("Lato", fp.side_name(), cx))
+                .child(info_row("Posizione", format!("{:.2}, {:.2} mm", fp.pos.0, fp.pos.1), cx))
+                .child(info_row("Rotazione", format!("{:.1}°", fp.angle), cx))
+                .child(info_row("Piazzole", fp.pads.len().to_string(), cx))
+                .child(info_row("Montaggio", if fp.through_hole { "foro passante" } else { "superficiale (SMD)" }, cx))
+                .child(info_row("Modello 3D", model, cx)),
+        )
+    }
+}
+
+fn natural_key(s: &str) -> (String, u64, String) {
+    let p: String = s.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let rest = &s[p.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (p, digits.parse().unwrap_or(0), rest[digits.len()..].to_string())
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Screenshot mode: draw ~120 frames, save the window picture, quit.
+        if let Some(shot) = &mut self.shot {
+            shot.frames += 1;
+            if shot.frames == 1 || shot.frames == 10 {
+                send_to_back(window);
+            }
+            if shot.frames >= 120 {
+                let path = shot.path.clone();
+                match window.render_to_image() {
+                    Ok(img) => {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if let Err(e) = img.save(&path) {
+                            eprintln!("salvataggio non riuscito: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("cattura non riuscita: {e}"),
+                }
+                cx.quit();
+            } else {
+                window.request_animation_frame();
+            }
+        }
+
+        // Follow the system colours while the theme is "Come il sistema".
+        if self.theme_choice == ThemeChoice::System && appearance_is_dark(window) != cx.theme().is_dark() {
+            apply_theme(ThemeChoice::System, window, cx);
+        }
+        let title = match &self.board {
+            Some(b) => format!("{} — {APP_NAME}", b.name),
+            None => APP_NAME.to_string(),
+        };
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+
+        let theme = cx.theme().clone();
+        let scene = self.scene.clone();
+        let cam = self.cam;
+        let state = self.view.clone();
+        let highlight = self.selected.map(|i| i as u32 + 1);
+        let dark = self.bg_dark(cx);
+        let axes = self.axes;
+        let ss = self.quality();
+        let version = self.version;
+        self.update_detail(cx);
+        let details = self.detail.clone();
+        let detail = self.detail_ver;
+        let style = self.style;
+        let marks = self.overlay_data();
+        let overlay_ver = self.overlay_ver;
+
+        let viewport = canvas(
+            move |bounds, window, _cx| {
+                let scale = window.scale_factor();
+                let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
+                let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
+                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style };
+                let mut st = state.borrow_mut();
+                st.bounds = Some(bounds);
+                st.scale = scale;
+                let fresh = st.key.as_ref() != Some(&key) || st.image.is_none();
+                if fresh {
+                    let t0 = Instant::now();
+                    let mut opts = screen_options(style, dark, ss, scale);
+                    opts.highlight = highlight;
+                    opts.axes = axes;
+                    let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
+                    st.base = std::mem::take(&mut frame.bgra);
+                    st.frame = Some(frame);
+                    st.key = Some(key);
+                    st.last_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                }
+                if fresh || st.overlay != Some(overlay_ver) {
+                    // Measurements go on a copy, so moving the mouse never redraws the 3D.
+                    let mut buf = st.base.clone();
+                    marks.draw(&mut buf, w, h, &cam, scale);
+                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+                        let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+                        if let Some(old) = st.image.replace(img) {
+                            st.stale.push(old);
+                        }
+                    }
+                    st.overlay = Some(overlay_ver);
+                }
+                st.image.clone()
+            },
+            move |bounds, image, window, _cx| {
+                if let Some(img) = image {
+                    let _ = window.paint_image(bounds, bounds, Corners::default(), img, 0, false);
+                }
+                let _ = &bounds;
+            },
+        )
+        .size_full();
+
+        // Free images of earlier frames.
+        {
+            let mut st = self.view.borrow_mut();
+            for old in st.stale.drain(..) {
+                let _ = window.drop_image(old);
+            }
+        }
+
+        let hint = div()
+            .absolute()
+            .bottom_3()
+            .right_3()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_xs()
+            .bg(theme.background.opacity(0.75))
+            .text_color(theme.muted_foreground)
+            .when(self.measure_mode, |d| d.text_color(theme.primary))
+            .child(if self.measure_mode {
+                if self.pending.is_some() {
+                    "Misura: clic sul secondo punto  ·  Destro: annulla  ·  Trascina: ruota"
+                } else {
+                    "Misura: clic sul primo punto  ·  Trascina: ruota  ·  Rotella: zoom"
+                }
+            } else {
+                "Sinistro: ruota  ·  Destro / Maiusc: sposta  ·  Rotella: zoom  ·  Doppio clic: centra"
+            });
+
+        let measuring = self.measure_mode;
+        let viewport = div()
+            .id("viewport")
+            .relative()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .when(measuring, |d| d.cursor_crosshair())
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && this.hover.is_some() {
+                    this.hover = None;
+                    this.overlay_ver += 1;
+                    cx.notify();
+                }
+            }))
+            .child(viewport)
+            .child(hint)
+            .children(self.render_selection(cx))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_down))
+            .on_mouse_move(cx.listener(Self::on_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
+            .on_scroll(cx.listener(Self::on_scroll));
+
+        let last_ms = self.view.borrow().last_ms;
+        let tris = self.info.as_ref().map(|i| i.triangles).unwrap_or(0);
+        let sel_text = self
+            .selected
+            .and_then(|i| self.board.as_ref()?.footprints.get(i).map(|f| format!("Selezionato: {} ({})", f.reference, f.value)))
+            .unwrap_or_else(|| "Clic su un componente per vederne i dettagli · trascina qui un file .kicad_pcb o .kicad_pro".to_string());
+        let notice = self.notice.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(6)).map(|(m, _)| m.clone());
+        let status = h_flex()
+            .h(px(26.0))
+            .px_3()
+            .gap_4()
+            .items_center()
+            .text_xs()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().child(sel_text))
+            .when_some(notice, |el, n| el.child(div().text_color(theme.success).child(n)))
+            .child(format!("Vista: yaw {:.0}°, inclinazione {:.0}°, distanza {:.0} mm", self.cam.yaw.rem_euclid(360.0), self.cam.pitch, self.cam.dist))
+            .child(format!("{tris} triangoli · {last_ms:.0} ms"));
+
+        v_flex()
+            .id("root")
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.render_menubar(cx))
+            .child(self.render_toolbar(cx))
+            .child(h_flex().flex_1().min_h_0().child(self.render_sidebar(cx)).child(viewport))
+            .child(status)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(p) = paths.0.first() {
+                    this.load_path(p.clone());
+                    cx.notify();
+                }
+            }))
+    }
+}
+
+/// `--bench <board|-> <report.txt>`: time the 3D drawing without opening a window.
+fn bench(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--bench") else { return false };
+    let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
+    let out = argv.get(i + 2).cloned().unwrap_or_else(|| "bench.txt".into());
+    let t0 = Instant::now();
+    let mut v = Viewer::new(board, None);
+    let mut log = format!("load {:.0} ms, {} triangles\n", t0.elapsed().as_secs_f32() * 1000.0, v.scene.tris.len());
+    let t = Instant::now();
+    let n_edges = v.scene.edges().len();
+    log += &format!("edges: {n_edges} in {:.0} ms\n", t.elapsed().as_secs_f32() * 1000.0);
+    for (label, w, h, ss, style) in [
+        ("moving 1600x1100", 1600, 1100, 1, RenderStyle::Solid),
+        ("moving reduced 800x550", 800, 550, 1, RenderStyle::Solid),
+        ("still 1600x1100 x2", 1600, 1100, 2, RenderStyle::Solid),
+        ("moving edges 1600x1100", 1600, 1100, 1, RenderStyle::SolidEdges),
+        ("moving hidden 1600x1100", 1600, 1100, 1, RenderStyle::HiddenLine),
+        ("moving wire 1600x1100", 1600, 1100, 1, RenderStyle::Wireframe),
+        ("still hidden x2", 1600, 1100, 2, RenderStyle::HiddenLine),
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..6 {
+            v.cam.yaw += 4.0;
+            let mut opts = screen_options(style, true, ss, 1.0);
+            opts.axes = true;
+            let t = Instant::now();
+            let f = render::render(&v.scene, &[], &v.cam, w, h, &opts);
+            times.push(t.elapsed().as_secs_f32() * 1000.0);
+            std::hint::black_box(f);
+        }
+        log += &format!("{label}: {:?} ms\n", times.iter().map(|t| t.round() as i32).collect::<Vec<_>>());
+    }
+    if let (Some(b), Some(m)) = (&v.board, &v.masks) {
+        let t = Instant::now();
+        let (o, side) = (m.cv.origin, (DETAIL_MAX_TEXELS.sqrt() / 200.0));
+        let d = Detail::build(b, &m.cv, 0, &v.look, (o.0 + 20.0, o.1 + 20.0), side, side, 200.0);
+        log += &format!("sharp patch {}x{} texels: {:.0} ms\n", d.tex.w, d.tex.h, t.elapsed().as_secs_f32() * 1000.0);
+    }
+    let _ = std::fs::write(out, log);
+    true
+}
+
+/// `--export <board|-> <picture.png|jpg>`: save a picture of the 3D view without a window.
+fn export(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--export") else { return false };
+    let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
+    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "vista.png".into()));
+    let mut v = Viewer::new(board, None);
+    apply_view_args(&mut v, argv);
+    let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, 3, 1.0);
+    opts.axes = true;
+    let mut frame = render::render(&v.scene, &[], &v.cam, 1600, 1000, &opts);
+    let marks = OverlayData { measures: arg_measures(argv), ..Default::default() };
+    marks.draw(&mut frame.bgra, 1600, 1000, &v.cam, 1.0);
+    let kind = dialogs::ImageKind::of(&out).unwrap_or(dialogs::ImageKind::Png);
+    if let Err(e) = write_picture(&out, kind, frame) {
+        eprintln!("{e}");
+    }
+    true
+}
+
+/// `--sheet <board|-> <out.pdf|png|jpg> [current|four]`: make an A4 drawing sheet without a window.
+fn export_sheet_cli(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--sheet") else { return false };
+    let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
+    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "tavola.pdf".into()));
+    let layout = match argv.get(i + 3).map(|s| s.as_str()) {
+        Some("current") | Some("attuale") => SheetLayout::CurrentView,
+        _ => SheetLayout::FourViews,
+    };
+    let mut v = Viewer::new(board, None);
+    apply_view_args(&mut v, argv);
+    let job = sheet::SheetJob {
+        scene: v.scene.clone(),
+        details: Vec::new(),
+        cam: v.cam,
+        layout,
+        style: arg_style(argv).unwrap_or(RenderStyle::HiddenLine),
+        measures: arg_measures(argv),
+        highlight: None,
+        info: sheet_info(v.board.as_deref()),
+    };
+    let t = Instant::now();
+    let page = sheet::compose(&job);
+    let ms = t.elapsed().as_secs_f32() * 1000.0;
+    let kind = dialogs::ImageKind::of(&out).unwrap_or(dialogs::ImageKind::Pdf);
+    match sheet::save(page, &out, kind) {
+        Ok(()) => println!("sheet {ms:.0} ms"),
+        Err(e) => eprintln!("{e}"),
+    }
+    true
+}
+
+/// `--style solid|edges|hidden|wire`
+fn arg_style(argv: &[String]) -> Option<RenderStyle> {
+    let i = argv.iter().position(|a| a == "--style")?;
+    Some(match argv.get(i + 1)?.to_ascii_lowercase().as_str() {
+        "edges" | "spigoli" => RenderStyle::SolidEdges,
+        "hidden" | "nascoste" => RenderStyle::HiddenLine,
+        "wire" | "wireframe" => RenderStyle::Wireframe,
+        _ => RenderStyle::Solid,
+    })
+}
+
+/// `--measure x1,y1,z1,x2,y2,z2` (board millimetres, y down as in KiCad), repeatable.
+fn arg_measures(argv: &[String]) -> Vec<Measure> {
+    let mut out = Vec::new();
+    for (i, a) in argv.iter().enumerate() {
+        if a != "--measure" {
+            continue;
+        }
+        let Some(list) = argv.get(i + 1) else { continue };
+        let n: Vec<f32> = list.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        if n.len() == 6 {
+            out.push(Measure { a: v3(n[0], -n[1], n[2]), b: v3(n[3], -n[4], n[5]) });
+        }
+    }
+    out
+}
+
+/// `--view`, `--zoom` and `--camera` for the commands without a window.
+fn apply_view_args(v: &mut Viewer, argv: &[String]) {
+    let get = |name: &str| argv.iter().position(|a| a == name).and_then(|i| argv.get(i + 1));
+    if let Some(name) = get("--view") {
+        let name = name.to_ascii_lowercase();
+        if let Some(p) = Preset::ALL.into_iter().find(|p| p.label().to_ascii_lowercase() == name || format!("{p:?}").to_ascii_lowercase() == name) {
+            v.apply_preset(p);
+        }
+    }
+    if let Some(z) = get("--zoom").and_then(|z| z.parse::<f32>().ok()) {
+        v.cam.dist /= z.max(0.1);
+    }
+    if let Some(c) = get("--camera") {
+        let c: Vec<f32> = c.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        if c.len() >= 5 {
+            v.cam.yaw = c[0];
+            v.cam.pitch = c[1];
+            v.cam.dist = c[2];
+            v.cam.target = v3(c[3], -c[4], v.board.as_ref().map(|b| b.thickness as f32).unwrap_or(1.6));
+        }
+    }
+    if argv.iter().any(|a| a == "--ortho") {
+        v.cam.perspective = false;
+    }
+}
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    if bench(&argv) || export(&argv) || export_sheet_cli(&argv) {
+        return;
+    }
+    let style = arg_style(&argv);
+    let cli_measures = arg_measures(&argv);
+    let measure_mode = argv.iter().any(|a| a == "--measure-mode");
+    let ortho = argv.iter().any(|a| a == "--ortho");
+    let mut shot: Option<PathBuf> = None;
+    let mut file: Option<PathBuf> = None;
+    let mut view: Option<Preset> = None;
+    let mut select: Option<String> = None;
+    let mut zoom: f32 = 1.0;
+    let mut camera: Option<Vec<f32>> = None;
+    let mut theme = ThemeChoice::System;
+    // Sidebar sections to open (numbers 0..3), for pictures of the window.
+    let mut open: Option<Vec<usize>> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if a == "--theme" {
+            theme = match args.next().unwrap_or_default().to_ascii_lowercase().as_str() {
+                "light" | "chiaro" => ThemeChoice::Light,
+                "dark" | "scuro" => ThemeChoice::Dark,
+                _ => ThemeChoice::System,
+            };
+        } else if a == "--open" {
+            open = args.next().map(|c| c.split(',').filter_map(|v| v.trim().parse().ok()).collect());
+        } else if a == "--camera" {
+            // yaw,pitch,distance,x,y (board millimetres)
+            camera = args.next().map(|c| c.split(',').filter_map(|v| v.trim().parse().ok()).collect());
+        } else if a == "--zoom" {
+            zoom = args.next().and_then(|z| z.parse().ok()).unwrap_or(1.0);
+        } else if a == "--select" {
+            select = args.next();
+        } else if a == "--view" {
+            let v = args.next().unwrap_or_default().to_ascii_lowercase();
+            view = Preset::ALL.into_iter().find(|p| p.label().to_ascii_lowercase() == v || format!("{p:?}").to_ascii_lowercase() == v);
+        } else if a == "--screenshot" {
+            shot = args.next().map(PathBuf::from);
+        } else if let Some(v) = a.strip_prefix("--screenshot=") {
+            shot = Some(PathBuf::from(v));
+        } else if a == "--style" || a == "--measure" {
+            args.next();
+        } else if a == "--measure-mode" || a == "--ortho" {
+        } else {
+            file = Some(PathBuf::from(a));
+        }
+    }
+
+    gpui_kit::application().with_assets(AppAssets).run(move |cx| {
+        gpui_kit::init(cx);
+        let shooting = shot.is_some();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(860.0)), cx))),
+            // No system title bar: the app draws its own, with the window buttons.
+            titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
+            focus: !shooting,
+            show: true,
+            inactive_frame_interval: if shooting { None } else { WindowOptions::default().inactive_frame_interval },
+            window_min_size: Some(size(px(800.0), px(500.0))),
+            ..TitleBar::window_options()
+        };
+        let (file, shot) = (file.clone(), shot.clone());
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            apply_theme(theme, window, cx);
+            cx.new(|_| {
+            let mut v = Viewer::new(file, shot);
+            if let Some(p) = view {
+                v.apply_preset(p);
+            }
+            v.cam.dist /= zoom.max(0.1);
+            if let Some(c) = &camera {
+                if c.len() >= 5 {
+                    v.cam.yaw = c[0];
+                    v.cam.pitch = c[1];
+                    v.cam.dist = c[2];
+                    v.cam.target = v3(c[3], -c[4], v.board.as_ref().map(|b| b.thickness as f32).unwrap_or(1.6));
+                    v.preset = None;
+                }
+            }
+            if let (Some(r), Some(b)) = (&select, &v.board) {
+                v.selected = b.footprints.iter().position(|f| f.reference.eq_ignore_ascii_case(r));
+            }
+            v.theme_choice = theme;
+            if let Some(o) = &open {
+                v.open_sections = [0, 1, 2, 3, 4].map(|i| o.contains(&(i as usize)));
+            }
+            if let Some(s) = style {
+                v.style = s;
+            }
+            v.measures = cli_measures.clone();
+            if measure_mode {
+                v.measure_mode = true;
+                // A first point and a mouse position, to show how picking looks.
+                if let Some(m) = v.measures.pop() {
+                    v.pending = Some(m.a);
+                    v.hover = Some((m.b, true));
+                }
+            }
+            if ortho {
+                v.cam.perspective = false;
+            }
+            v.overlay_ver += 1;
+            v
+            })
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+// The standard component icons, plus the few extra ones used by measuring and drawing sheets.
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid]);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Ok(Some(bytes)) = gpui_kit::assets::Assets.load(path) {
+            return Ok(Some(bytes));
+        }
+        ExtraIcons.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut all = gpui_kit::assets::Assets.list(path).unwrap_or_default();
+        all.extend(ExtraIcons.list(path)?);
+        Ok(all)
+    }
+}

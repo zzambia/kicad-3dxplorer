@@ -1,0 +1,887 @@
+//! A small multi-threaded software rasterizer: z-buffer, flat lighting,
+//! textured board faces and an object-id buffer for picking.
+
+use crate::texture::{Detail, Texture};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct V3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+pub const fn v3(x: f32, y: f32, z: f32) -> V3 {
+    V3 { x, y, z }
+}
+
+impl V3 {
+    pub fn dot(self, o: V3) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+    pub fn cross(self, o: V3) -> V3 {
+        v3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    }
+    pub fn len(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+    pub fn norm(self) -> V3 {
+        let l = self.len();
+        if l > 1e-12 {
+            self * (1.0 / l)
+        } else {
+            v3(0.0, 0.0, 1.0)
+        }
+    }
+}
+
+impl std::ops::Add for V3 {
+    type Output = V3;
+    fn add(self, o: V3) -> V3 {
+        v3(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+impl std::ops::Sub for V3 {
+    type Output = V3;
+    fn sub(self, o: V3) -> V3 {
+        v3(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+impl std::ops::Mul<f32> for V3 {
+    type Output = V3;
+    fn mul(self, s: f32) -> V3 {
+        v3(self.x * s, self.y * s, self.z * s)
+    }
+}
+impl std::ops::Neg for V3 {
+    type Output = V3;
+    fn neg(self) -> V3 {
+        v3(-self.x, -self.y, -self.z)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Tri {
+    pub p: [V3; 3],
+    pub uv: [[f32; 2]; 3],
+    pub color: [f32; 3],
+    /// Texture index or -1.
+    pub tex: i8,
+    /// 0 = board, n = footprint n-1.
+    pub obj: u32,
+    pub shine: f32,
+}
+
+impl Tri {
+    pub fn flat(p: [V3; 3], color: [f32; 3], obj: u32, shine: f32) -> Tri {
+        Tri { p, uv: [[0.0; 2]; 3], color, tex: -1, obj, shine }
+    }
+}
+
+/// `shine` value marking printing laid on a surface (silkscreen): it has no
+/// edges of its own in line drawings.
+pub const DECAL: f32 = -1.0;
+
+#[derive(Default)]
+pub struct Scene {
+    pub tris: Vec<Tri>,
+    /// One normal per triangle, computed once when the scene is built.
+    pub normals: Vec<V3>,
+    pub textures: Vec<Arc<Texture>>,
+    pub center: V3,
+    pub radius: f32,
+    /// Lines for the drawing styles, found the first time they are needed.
+    pub edges: std::sync::OnceLock<Arc<Vec<crate::edges::Edge>>>,
+}
+
+impl Scene {
+    pub fn edges(&self) -> Arc<Vec<crate::edges::Edge>> {
+        self.edges.get_or_init(|| Arc::new(crate::edges::extract(&self.tris, &self.normals))).clone()
+    }
+}
+
+/// How the 3D view is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderStyle {
+    /// Coloured, shaded surfaces.
+    Solid,
+    /// Coloured surfaces with their edges drawn in ink.
+    SolidEdges,
+    /// White surfaces and visible edges only, like a technical drawing.
+    HiddenLine,
+    /// Every edge, also the hidden ones, with no surfaces.
+    Wireframe,
+}
+
+impl RenderStyle {
+    pub const ALL: [RenderStyle; 4] = [RenderStyle::Solid, RenderStyle::SolidEdges, RenderStyle::HiddenLine, RenderStyle::Wireframe];
+    pub fn label(self) -> &'static str {
+        match self {
+            RenderStyle::Solid => "Solido",
+            RenderStyle::SolidEdges => "Solido con spigoli",
+            RenderStyle::HiddenLine => "Linee nascoste",
+            RenderStyle::Wireframe => "Wireframe",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub target: V3,
+    pub dist: f32,
+    /// Degrees around Z; -90 looks from the front (from -Y).
+    pub yaw: f32,
+    /// Degrees of elevation; 90 looks straight down.
+    pub pitch: f32,
+    pub perspective: bool,
+    pub fov: f32,
+}
+
+pub struct Basis {
+    pub eye: V3,
+    pub right: V3,
+    pub up: V3,
+    pub fwd: V3,
+}
+
+impl Camera {
+    pub fn basis(&self) -> Basis {
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (sp, cp) = self.pitch.to_radians().sin_cos();
+        let dir_to_eye = v3(cp * cy, cp * sy, sp);
+        let eye = self.target + dir_to_eye * self.dist;
+        let fwd = -dir_to_eye;
+        let right = v3(-sy, cy, 0.0);
+        let up = right.cross(fwd).norm();
+        Basis { eye, right, up, fwd }
+    }
+
+    /// Size of one screen pixel at the target distance, in scene units.
+    pub fn units_per_pixel(&self, height_px: f32) -> f32 {
+        2.0 * self.dist * (self.fov.to_radians() / 2.0).tan() / height_px.max(1.0)
+    }
+}
+
+pub struct RenderOptions {
+    pub bg_top: [f32; 3],
+    pub bg_bottom: [f32; 3],
+    pub highlight: Option<u32>,
+    pub supersample: usize,
+    pub axes: bool,
+    pub style: RenderStyle,
+    /// Colour of edge lines.
+    pub ink: [f32; 3],
+    /// Edge line width in output pixels.
+    pub line_width: f32,
+}
+
+impl RenderOptions {
+    pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0 }
+    }
+}
+
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    /// BGRA, as GPUI expects for render images.
+    pub bgra: Vec<u8>,
+    pub ids: Vec<u32>,
+    /// Depth of each pixel (1/distance in perspective), for finding 3D points.
+    pub depth: Vec<f32>,
+}
+
+/// Where a 3D point lands in a picture of size w x h, or None if behind the eye.
+pub fn project(cam: &Camera, w: usize, h: usize, p: V3) -> Option<(f32, f32)> {
+    let b = cam.basis();
+    let half = (cam.fov.to_radians() / 2.0).tan();
+    let d = p - b.eye;
+    let (x, y, z) = (d.dot(b.right), d.dot(b.up), d.dot(b.fwd));
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    if cam.perspective {
+        if z < 1e-4 {
+            return None;
+        }
+        let focal = (h as f32 / 2.0) / half;
+        Some((cx + x * focal / z, cy - y * focal / z))
+    } else {
+        let s = (h as f32 / 2.0) / (cam.dist * half);
+        Some((cx + x * s, cy - y * s))
+    }
+}
+
+impl Frame {
+    /// The 3D point seen at pixel (x, y), if anything is there.
+    pub fn point_at(&self, cam: &Camera, x: usize, y: usize) -> Option<V3> {
+        if x >= self.w || y >= self.h || self.ids[y * self.w + x] == u32::MAX {
+            return None;
+        }
+        let k = self.depth[y * self.w + x];
+        let b = cam.basis();
+        let half = (cam.fov.to_radians() / 2.0).tan();
+        let (sx, sy) = (x as f32 + 0.5 - self.w as f32 / 2.0, self.h as f32 / 2.0 - (y as f32 + 0.5));
+        if cam.perspective {
+            if k <= 0.0 {
+                return None;
+            }
+            let z = 1.0 / k;
+            let focal = (self.h as f32 / 2.0) / half;
+            Some(b.eye + b.right * (sx * z / focal) + b.up * (sy * z / focal) + b.fwd * z)
+        } else {
+            let s = (self.h as f32 / 2.0) / (cam.dist * half);
+            Some(b.eye + b.right * (sx / s) + b.up * (sy / s) + b.fwd * (-k))
+        }
+    }
+
+    pub fn id_at(&self, x: usize, y: usize) -> Option<u32> {
+        if x < self.w && y < self.h {
+            let id = self.ids[y * self.w + x];
+            (id != u32::MAX).then_some(id)
+        } else {
+            None
+        }
+    }
+}
+
+/// A triangle ready for rasterizing, in screen pixels.
+struct STri {
+    x: [f32; 3],
+    y: [f32; 3],
+    k: [f32; 3],
+    iw: [f32; 3],
+    uv: [[f32; 2]; 3],
+    rgb: [f32; 3],
+    spec: f32,
+    shade: f32,
+    tex: i8,
+    obj: u32,
+    bbox: [i32; 4],
+    /// Texture level of detail: log2 of texels per screen pixel.
+    lod: f32,
+    /// Drawing styles: show the texture as pale grey.
+    paper: bool,
+}
+
+struct Setup {
+    b: Basis,
+    perspective: bool,
+    focal: f32,
+    ortho_scale: f32,
+    cx: f32,
+    cy: f32,
+    near: f32,
+    rw: i32,
+    rh: i32,
+    key: V3,
+    fill: V3,
+    highlight: Option<u32>,
+    /// Texel count of each texture, for picking the level of detail.
+    texels: Vec<f32>,
+    style: RenderStyle,
+}
+
+impl Setup {
+    /// Project one triangle (with near-plane clipping) and push the visible pieces.
+    #[inline]
+    fn push(&self, t: &Tri, n: V3, out: &mut Vec<STri>) {
+        let b = &self.b;
+        let mut vs = [(v3(0.0, 0.0, 0.0), [0.0f32; 2]); 4];
+        for i in 0..3 {
+            let d = t.p[i] - b.eye;
+            vs[i] = (v3(d.dot(b.right), d.dot(b.up), d.dot(b.fwd)), t.uv[i]);
+        }
+        let mut count = 3;
+        if self.perspective {
+            let behind = (0..3).filter(|&i| vs[i].0.z < self.near).count();
+            if behind == 3 {
+                return;
+            }
+            if behind > 0 {
+                let mut clipped = [(v3(0.0, 0.0, 0.0), [0.0f32; 2]); 4];
+                let mut m = 0;
+                for i in 0..3 {
+                    let (a, ua) = vs[i];
+                    let (c, uc) = vs[(i + 1) % 3];
+                    let (ina, inc) = (a.z >= self.near, c.z >= self.near);
+                    if ina && m < 4 {
+                        clipped[m] = (a, ua);
+                        m += 1;
+                    }
+                    if ina != inc && m < 4 {
+                        let s = (self.near - a.z) / (c.z - a.z);
+                        clipped[m] = (a + (c - a) * s, [ua[0] + (uc[0] - ua[0]) * s, ua[1] + (uc[1] - ua[1]) * s]);
+                        m += 1;
+                    }
+                }
+                vs = clipped;
+                count = m;
+                if count < 3 {
+                    return;
+                }
+            }
+        }
+        // Project.
+        let mut sx = [0.0f32; 4];
+        let mut sy = [0.0f32; 4];
+        let mut sk = [0.0f32; 4];
+        let mut siw = [0.0f32; 4];
+        for i in 0..count {
+            let p = vs[i].0;
+            if self.perspective {
+                let iw = 1.0 / p.z;
+                sx[i] = self.cx + p.x * self.focal * iw;
+                sy[i] = self.cy - p.y * self.focal * iw;
+                sk[i] = iw;
+                siw[i] = iw;
+            } else {
+                sx[i] = self.cx + p.x * self.ortho_scale;
+                sy[i] = self.cy - p.y * self.ortho_scale;
+                sk[i] = -p.z;
+                siw[i] = 1.0;
+            }
+        }
+        let mut lit: Option<([f32; 3], f32, f32)> = None;
+        for j in 1..count - 1 {
+            let idx = [0, j, j + 1];
+            let x = idx.map(|i| sx[i]);
+            let y = idx.map(|i| sy[i]);
+            // Pixel centres covered by the bounding box; tiny or off-screen triangles cost nothing.
+            let minx = ((x[0].min(x[1]).min(x[2]) - 0.5).ceil() as i32).max(0);
+            let maxx = ((x[0].max(x[1]).max(x[2]) - 0.5).floor() as i32).min(self.rw - 1);
+            let miny = ((y[0].min(y[1]).min(y[2]) - 0.5).ceil() as i32).max(0);
+            let maxy = ((y[0].max(y[1]).max(y[2]) - 0.5).floor() as i32).min(self.rh - 1);
+            if minx > maxx || miny > maxy {
+                continue;
+            }
+            let (rgb, shade, spec) = *lit.get_or_insert_with(|| self.light(t, n));
+            let lod = if t.tex >= 0 {
+                let uv = idx.map(|i| vs[i].1);
+                let uv_area = ((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1])).abs()
+                    * self.texels.get(t.tex as usize).copied().unwrap_or(1.0);
+                let px_area = ((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])).abs();
+                0.5 * (uv_area / px_area.max(1e-6)).max(1e-12).log2()
+            } else {
+                0.0
+            };
+            out.push(STri {
+                x,
+                y,
+                k: idx.map(|i| sk[i]),
+                iw: idx.map(|i| siw[i]),
+                uv: idx.map(|i| vs[i].1),
+                rgb,
+                spec,
+                shade,
+                tex: t.tex,
+                obj: t.obj,
+                bbox: [minx, miny, maxx, maxy],
+                lod,
+                paper: matches!(self.style, RenderStyle::HiddenLine | RenderStyle::Wireframe),
+            });
+        }
+    }
+
+    fn light(&self, t: &Tri, n: V3) -> ([f32; 3], f32, f32) {
+        if matches!(self.style, RenderStyle::HiddenLine | RenderStyle::Wireframe) {
+            // Paper-white surfaces; printing stays as grey lettering.
+            let c = if t.shine == DECAL {
+                [0.30; 3]
+            } else if self.highlight == Some(t.obj) && t.obj != 0 {
+                [0.80, 0.90, 1.0]
+            } else {
+                [1.0; 3]
+            };
+            return (c, 1.0, 0.0);
+        }
+        let b = &self.b;
+        // One view direction for the whole picture: the two triangles of a flat
+        // face must get exactly the same shade.
+        let view = -b.fwd;
+        let n = if n.dot(view) < 0.0 { -n } else { n };
+        let shade = 0.30 + 0.62 * n.dot(self.key).max(0.0) + 0.22 * n.dot(self.fill).max(0.0) + 0.10 * n.dot(view).max(0.0);
+        let spec = if t.shine > 0.0 {
+            let hv = (self.key + view).norm();
+            t.shine * n.dot(hv).max(0.0).powi(28)
+        } else {
+            0.0
+        };
+        let mut c = t.color;
+        if self.highlight == Some(t.obj) && t.obj != 0 {
+            c = [c[0] * 0.45 + 0.20, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.85];
+        }
+        ([c[0] * shade + spec, c[1] * shade + spec, c[2] * shade + spec], shade, spec)
+    }
+}
+
+pub fn tri_normal(t: &Tri) -> V3 {
+    (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).norm()
+}
+
+/// Draw the scene. `details` holds optional sharper patches, one slot per texture.
+pub fn render(scene: &Scene, details: &[Option<Arc<Detail>>], cam: &Camera, w: usize, h: usize, opts: &RenderOptions) -> Frame {
+    let ss = opts.supersample.max(1);
+    let (rw, rh) = (w * ss, h * ss);
+    let b = cam.basis();
+    let half = (cam.fov.to_radians() / 2.0).tan();
+    let setup = Setup {
+        perspective: cam.perspective,
+        focal: (rh as f32 / 2.0) / half,
+        ortho_scale: (rh as f32 / 2.0) / (cam.dist * half),
+        cx: rw as f32 / 2.0,
+        cy: rh as f32 / 2.0,
+        near: (cam.dist * 0.01).max(0.02),
+        rw: rw as i32,
+        rh: rh as i32,
+        // Lights follow the camera, like a photographer's lamps.
+        key: (b.up * 0.75 - b.right * 0.45 - b.fwd * 0.55).norm(),
+        fill: (b.right * 0.6 - b.fwd * 0.5 - b.up * 0.2).norm(),
+        highlight: opts.highlight,
+        texels: scene.textures.iter().map(|t| (t.w * t.h) as f32).collect(),
+        style: opts.style,
+        b,
+    };
+    let lines = if opts.style == RenderStyle::Solid { Vec::new() } else { project_edges(scene, &setup, opts, ss) };
+
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
+    // Bands are a whole number of output rows so each worker can also downsample its own band.
+    let band = (rh.div_ceil(threads * 3).max(8)).div_ceil(ss) * ss;
+    let nbands = rh.div_ceil(band);
+
+    // Stage 1 (parallel): project triangles and sort them into bands.
+    let chunk = scene.tris.len().div_ceil(threads).max(1);
+    let parts: Vec<(Vec<STri>, Vec<Vec<u32>>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = scene
+            .tris
+            .chunks(chunk)
+            .enumerate()
+            .map(|(ci, tris)| {
+                let setup = &setup;
+                let normals = &scene.normals;
+                s.spawn(move || {
+                    let mut out = Vec::with_capacity(tris.len() / 2);
+                    for (i, t) in tris.iter().enumerate() {
+                        let n = normals.get(ci * chunk + i).copied().unwrap_or_else(|| tri_normal(t));
+                        setup.push(t, n, &mut out);
+                    }
+                    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
+                    for (i, t) in out.iter().enumerate() {
+                        let b0 = t.bbox[1] as usize / band;
+                        let b1 = (t.bbox[3] as usize / band).min(nbands - 1);
+                        for bin in &mut bins[b0..=b1] {
+                            bin.push(i as u32);
+                        }
+                    }
+                    (out, bins)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let mut line_bins: Vec<Vec<u32>> = vec![Vec::new(); nbands];
+    for (i, l) in lines.iter().enumerate() {
+        let b0 = (l.bbox[1].max(0) as usize / band).min(nbands - 1);
+        let b1 = (l.bbox[3].max(0) as usize / band).min(nbands - 1);
+        for bin in &mut line_bins[b0..=b1] {
+            bin.push(i as u32);
+        }
+    }
+    let line_ctx = LineCtx {
+        ink: pack(opts.ink),
+        half_w: (opts.line_width * ss as f32 * 0.5).max(0.5),
+        depth_test: opts.style != RenderStyle::Wireframe,
+        perspective: cam.perspective,
+        tol: cam.dist * 0.004,
+    };
+    let write_color = opts.style != RenderStyle::Wireframe;
+
+    // Stage 2 (parallel): each band clears, rasterizes and downsamples itself.
+    let mut bgra = vec![0u8; w * h * 4];
+    let mut out_ids = vec![u32::MAX; w * h];
+    let mut out_depth = vec![f32::NEG_INFINITY; w * h];
+    let out_rows = band / ss;
+    {
+        let parts = &parts;
+        let textures = &scene.textures;
+        let details: Vec<Option<&Detail>> = (0..textures.len()).map(|i| details.get(i).and_then(|d| d.as_deref())).collect();
+        let details = &details;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let jobs: Vec<std::sync::Mutex<Option<(&mut [u8], &mut [u32], &mut [f32])>>> = bgra
+            .chunks_mut(out_rows * w * 4)
+            .zip(out_ids.chunks_mut(out_rows * w))
+            .zip(out_depth.chunks_mut(out_rows * w))
+            .map(|((a, b), c)| std::sync::Mutex::new(Some((a, b, c))))
+            .collect();
+        let (lines, line_bins, line_ctx) = (&lines, &line_bins, &line_ctx);
+        let jobs = &jobs;
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(nbands) {
+                let next = &next;
+                s.spawn(move || {
+                    let mut color: Vec<u32> = Vec::new();
+                    let mut depth: Vec<f32> = Vec::new();
+                    let mut ids: Vec<u32> = Vec::new();
+                    loop {
+                        let bi = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if bi >= nbands {
+                            break;
+                        }
+                        let Some((out_px, out_id, out_dp)) = jobs[bi].lock().unwrap().take() else { continue };
+                        let y0 = bi * band;
+                        let rows = band.min(rh - y0);
+                        let n = rows * rw;
+                        color.clear();
+                        depth.clear();
+                        ids.clear();
+                        depth.resize(n, f32::NEG_INFINITY);
+                        ids.resize(n, u32::MAX);
+                        color.reserve(n);
+                        for j in 0..rows {
+                            let t = (y0 + j) as f32 / (rh.max(2) - 1) as f32;
+                            let px = pack([
+                                opts.bg_top[0] * (1.0 - t) + opts.bg_bottom[0] * t,
+                                opts.bg_top[1] * (1.0 - t) + opts.bg_bottom[1] * t,
+                                opts.bg_top[2] * (1.0 - t) + opts.bg_bottom[2] * t,
+                            ]);
+                            color.extend(std::iter::repeat_n(px, rw));
+                        }
+                        for (stris, bins) in parts {
+                            raster_band(stris, &bins[bi], textures, details, rw, y0, rows, &mut color, &mut depth, &mut ids, write_color);
+                        }
+                        raster_lines(lines, &line_bins[bi], line_ctx, rw, y0, rows, &mut color, &depth);
+                        downsample(&color, &ids, &depth, rw, rows, ss, w, out_px, out_id, out_dp);
+                    }
+                });
+            }
+        });
+    }
+
+    if opts.axes {
+        draw_axes(&mut bgra, w, h, &setup.b);
+    }
+    Frame { w, h, bgra, ids: out_ids, depth: out_depth }
+}
+
+/// An edge line ready for drawing, in supersampled screen pixels.
+struct SLine {
+    x: [f32; 2],
+    y: [f32; 2],
+    k: [f32; 2],
+    bbox: [i32; 4],
+}
+
+struct LineCtx {
+    ink: u32,
+    half_w: f32,
+    depth_test: bool,
+    perspective: bool,
+    /// How far behind a surface a line may lie and still show, in scene units.
+    tol: f32,
+}
+
+/// Pick the edges this view shows and project them.
+fn project_edges(scene: &Scene, setup: &Setup, opts: &RenderOptions, ss: usize) -> Vec<SLine> {
+    let edges = scene.edges();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 32);
+    let chunk = edges.len().div_ceil(threads).max(1);
+    let pad = (opts.line_width * ss as f32).ceil() as i32 + 1;
+    let b = &setup.b;
+    let parts: Vec<Vec<SLine>> = std::thread::scope(|s| {
+        let hs: Vec<_> = edges
+            .chunks(chunk)
+            .map(|es| {
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    for e in es {
+                        if !e.hard {
+                            // A silhouette: one face looks at us, the other away.
+                            let v = if setup.perspective { b.eye - (e.a + e.b) * 0.5 } else { -b.fwd };
+                            if e.n1.dot(v) * e.n2.dot(v) > 0.0 {
+                                continue;
+                            }
+                        }
+                        let ca = e.a - b.eye;
+                        let cb = e.b - b.eye;
+                        let mut pa = v3(ca.dot(b.right), ca.dot(b.up), ca.dot(b.fwd));
+                        let mut pb = v3(cb.dot(b.right), cb.dot(b.up), cb.dot(b.fwd));
+                        if setup.perspective {
+                            if pa.z < setup.near && pb.z < setup.near {
+                                continue;
+                            }
+                            if pa.z < setup.near {
+                                pa = pa + (pb - pa) * ((setup.near - pa.z) / (pb.z - pa.z));
+                            } else if pb.z < setup.near {
+                                pb = pb + (pa - pb) * ((setup.near - pb.z) / (pa.z - pb.z));
+                            }
+                        }
+                        let proj = |p: V3| -> (f32, f32, f32) {
+                            if setup.perspective {
+                                let iw = 1.0 / p.z;
+                                (setup.cx + p.x * setup.focal * iw, setup.cy - p.y * setup.focal * iw, iw)
+                            } else {
+                                (setup.cx + p.x * setup.ortho_scale, setup.cy - p.y * setup.ortho_scale, -p.z)
+                            }
+                        };
+                        let (x0, y0, k0) = proj(pa);
+                        let (x1, y1, k1) = proj(pb);
+                        let bbox = [
+                            (x0.min(x1).floor() as i32 - pad).max(0),
+                            (y0.min(y1).floor() as i32 - pad).max(0),
+                            (x0.max(x1).ceil() as i32 + pad).min(setup.rw - 1),
+                            (y0.max(y1).ceil() as i32 + pad).min(setup.rh - 1),
+                        ];
+                        if bbox[0] > bbox[2] || bbox[1] > bbox[3] {
+                            continue;
+                        }
+                        out.push(SLine { x: [x0, x1], y: [y0, y1], k: [k0, k1], bbox });
+                    }
+                    out
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    parts.into_iter().flatten().collect()
+}
+
+/// Draw the edge lines that cross one band, hiding the parts behind surfaces.
+#[allow(clippy::too_many_arguments)]
+fn raster_lines(lines: &[SLine], list: &[u32], c: &LineCtx, rw: usize, y0: usize, rows: usize, color: &mut [u32], depth: &[f32]) {
+    let (yb0, yb1) = (y0 as f32, (y0 + rows) as f32);
+    let r = c.half_w;
+    for &li in list {
+        let l = &lines[li as usize];
+        let (dx, dy) = (l.x[1] - l.x[0], l.y[1] - l.y[0]);
+        let len = dx.abs().max(dy.abs());
+        // Only walk the part of the line inside this band.
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        if dy.abs() > 1e-6 {
+            let ta = (yb0 - r - 1.0 - l.y[0]) / dy;
+            let tb = (yb1 + r + 1.0 - l.y[0]) / dy;
+            t0 = t0.max(ta.min(tb));
+            t1 = t1.min(ta.max(tb));
+        } else if l.y[0] < yb0 - r - 1.0 || l.y[0] > yb1 + r + 1.0 {
+            continue;
+        }
+        if t0 > t1 {
+            continue;
+        }
+        let steps = ((len * (t1 - t0)) * 2.0).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = t0 + (t1 - t0) * i as f32 / steps as f32;
+            let (px, py) = (l.x[0] + dx * t, l.y[0] + dy * t);
+            let k = l.k[0] + (l.k[1] - l.k[0]) * t;
+            let ya = ((py - r).round() as i32).max(y0 as i32);
+            let yb = ((py + r).round() as i32 - 1).min((y0 + rows) as i32 - 1);
+            let xa = ((px - r).round() as i32).max(0);
+            let xb = ((px + r).round() as i32 - 1).min(rw as i32 - 1);
+            for yy in ya..=yb {
+                let row = (yy as usize - y0) * rw;
+                for xx in xa..=xb {
+                    let idx = row + xx as usize;
+                    if c.depth_test {
+                        let d = depth[idx];
+                        if d.is_finite() {
+                            let tol = if c.perspective { c.tol * d * d } else { c.tol };
+                            if k < d - tol {
+                                continue;
+                            }
+                        }
+                    }
+                    color[idx] = c.ink;
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downsample(color: &[u32], ids: &[u32], depth: &[f32], rw: usize, rows: usize, ss: usize, w: usize, out: &mut [u8], out_ids: &mut [u32], out_depth: &mut [f32]) {
+    let inv = 1.0 / (ss * ss) as f32;
+    for y in 0..rows / ss {
+        for x in 0..w {
+            let o = (y * w + x) * 4;
+            if ss == 1 {
+                let p = color[y * rw + x];
+                out[o] = ((p >> 16) & 0xff) as u8;
+                out[o + 1] = ((p >> 8) & 0xff) as u8;
+                out[o + 2] = (p & 0xff) as u8;
+                out[o + 3] = 255;
+                out_ids[y * w + x] = ids[y * rw + x];
+                out_depth[y * w + x] = depth[y * rw + x];
+                continue;
+            }
+            let mut acc = [0u32; 3];
+            for sy in 0..ss {
+                let row = (y * ss + sy) * rw + x * ss;
+                for sx in 0..ss {
+                    let p = color[row + sx];
+                    acc[0] += p & 0xff;
+                    acc[1] += (p >> 8) & 0xff;
+                    acc[2] += (p >> 16) & 0xff;
+                }
+            }
+            out[o] = (acc[2] as f32 * inv) as u8;
+            out[o + 1] = (acc[1] as f32 * inv) as u8;
+            out[o + 2] = (acc[0] as f32 * inv) as u8;
+            out[o + 3] = 255;
+            out_ids[y * w + x] = ids[(y * ss + ss / 2) * rw + x * ss + ss / 2];
+            out_depth[y * w + x] = depth[(y * ss + ss / 2) * rw + x * ss + ss / 2];
+        }
+    }
+}
+
+#[inline]
+fn pack(c: [f32; 3]) -> u32 {
+    let r = (c[0].clamp(0.0, 1.0) * 255.0) as u32;
+    let g = (c[1].clamp(0.0, 1.0) * 255.0) as u32;
+    let b = (c[2].clamp(0.0, 1.0) * 255.0) as u32;
+    r | (g << 8) | (b << 16)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_band(
+    stris: &[STri],
+    list: &[u32],
+    textures: &[Arc<Texture>],
+    details: &[Option<&Detail>],
+    rw: usize,
+    y0: usize,
+    rows: usize,
+    color: &mut [u32],
+    depth: &mut [f32],
+    ids: &mut [u32],
+    write_color: bool,
+) {
+    let y1 = (y0 + rows) as i32 - 1;
+    for &ti in list {
+        let t = &stris[ti as usize];
+        let area = (t.x[1] - t.x[0]) * (t.y[2] - t.y[0]) - (t.x[2] - t.x[0]) * (t.y[1] - t.y[0]);
+        if area.abs() < 1e-10 {
+            continue;
+        }
+        let inv = 1.0 / area;
+        // Barycentric weights of corners 1 and 2, measured from corner 0 so the
+        // numbers stay small and depth stays precise even for big triangles.
+        let (ex1, ey1) = (t.x[1] - t.x[0], t.y[1] - t.y[0]);
+        let (ex2, ey2) = (t.x[2] - t.x[0], t.y[2] - t.y[0]);
+        let (a1, b1) = (ey2 * inv, -ex2 * inv);
+        let (a2, b2) = (-ey1 * inv, ex1 * inv);
+        let (kk0, dk1, dk2) = (t.k[0], t.k[1] - t.k[0], t.k[2] - t.k[0]);
+        let tex = if t.tex >= 0 { textures.get(t.tex as usize).map(|a| a.as_ref()) } else { None };
+        // The sharper patch only matters where the face texture is being enlarged.
+        let detail = if t.tex >= 0 && t.lod < 0.5 { details.get(t.tex as usize).copied().flatten() } else { None };
+        let lod = t.lod;
+        let paper = t.paper;
+        let flat_px = pack(t.rgb);
+        let ys = t.bbox[1].max(y0 as i32);
+        let ye = t.bbox[3].min(y1);
+        // Slightly inclusive edges close hairline cracks between neighbouring triangles.
+        const EPS: f32 = -4e-5;
+        for py in ys..=ye {
+            let dy = py as f32 + 0.5 - t.y[0];
+            let row = (py as usize - y0) * rw;
+            let (r1, r2) = (b1 * dy, b2 * dy);
+            let mut entered = false;
+            for px in t.bbox[0]..=t.bbox[2] {
+                let dx = px as f32 + 0.5 - t.x[0];
+                let cw1 = a1 * dx + r1;
+                let cw2 = a2 * dx + r2;
+                let cw0 = 1.0 - cw1 - cw2;
+                if cw0 < EPS || cw1 < EPS || cw2 < EPS {
+                    if entered {
+                        break;
+                    }
+                    continue;
+                }
+                entered = true;
+                let k = kk0 + cw1 * dk1 + cw2 * dk2;
+                let i = row + px as usize;
+                if k <= depth[i] {
+                    continue;
+                }
+                if !write_color {
+                    depth[i] = k;
+                    ids[i] = t.obj;
+                    continue;
+                }
+                let pxv = if let Some(tex) = tex {
+                    let p0 = cw0 * t.iw[0];
+                    let p1 = cw1 * t.iw[1];
+                    let p2 = cw2 * t.iw[2];
+                    let s = 1.0 / (p0 + p1 + p2);
+                    let u = (p0 * t.uv[0][0] + p1 * t.uv[1][0] + p2 * t.uv[2][0]) * s;
+                    let v = (p0 * t.uv[0][1] + p1 * t.uv[1][1] + p2 * t.uv[2][1]) * s;
+                    let c = match detail.and_then(|d| d.sample(u, v, lod)) {
+                        Some(c) => c,
+                        None => tex.sample(u, v, lod),
+                    };
+                    match c {
+                        // Drawing styles: the board artwork fades to a pale grey.
+                        Some(c) if paper => {
+                            let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+                            let g = 0.84 + 0.16 * l;
+                            pack([g, g, g])
+                        }
+                        Some(c) => pack([c[0] * t.shade + t.spec, c[1] * t.shade + t.spec, c[2] * t.shade + t.spec]),
+                        None => continue,
+                    }
+                } else {
+                    flat_px
+                };
+                depth[i] = k;
+                color[i] = pxv;
+                ids[i] = t.obj;
+            }
+        }
+    }
+}
+
+fn draw_axes(bgra: &mut [u8], w: usize, h: usize, b: &Basis) {
+    let origin = (46.0f32, h as f32 - 46.0);
+    let len = 30.0f32;
+    let axes = [
+        (v3(1.0, 0.0, 0.0), [0.95, 0.30, 0.30], 'X'),
+        (v3(0.0, 1.0, 0.0), [0.35, 0.85, 0.35], 'Y'),
+        (v3(0.0, 0.0, 1.0), [0.35, 0.55, 1.0], 'Z'),
+    ];
+    // Draw the axes pointing away from the viewer first.
+    let mut order: Vec<_> = axes.iter().collect();
+    order.sort_by(|a, c| c.0.dot(b.fwd).partial_cmp(&a.0.dot(b.fwd)).unwrap());
+    for (dir, col, letter) in order {
+        let px = pack(*col);
+        let ex = origin.0 + dir.dot(b.right) * len;
+        let ey = origin.1 - dir.dot(b.up) * len;
+        line(bgra, w, h, origin, (ex, ey), 1.4, px);
+        let lx = origin.0 + dir.dot(b.right) * (len + 10.0);
+        let ly = origin.1 - dir.dot(b.up) * (len + 10.0);
+        let st = crate::font::TextStyle { height: 9.0, width: 9.0, halign: 0, valign: 0, mirror: false };
+        for pl in crate::font::layout(&letter.to_string(), &st) {
+            for seg in pl.windows(2) {
+                line(bgra, w, h, (lx + seg[0].0 as f32, ly + seg[0].1 as f32), (lx + seg[1].0 as f32, ly + seg[1].1 as f32), 0.9, px);
+            }
+        }
+    }
+}
+
+fn line(bgra: &mut [u8], w: usize, h: usize, a: (f32, f32), b: (f32, f32), r: f32, px: u32) {
+    let minx = (a.0.min(b.0) - r).floor().max(0.0) as usize;
+    let maxx = (a.0.max(b.0) + r).ceil().min(w as f32 - 1.0).max(0.0) as usize;
+    let miny = (a.1.min(b.1) - r).floor().max(0.0) as usize;
+    let maxy = (a.1.max(b.1) + r).ceil().min(h as f32 - 1.0).max(0.0) as usize;
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l2 = dx * dx + dy * dy;
+    for y in miny..=maxy {
+        for x in minx..=maxx {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t = if l2 > 1e-6 { (((fx - a.0) * dx + (fy - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (qx, qy) = (a.0 + t * dx - fx, a.1 + t * dy - fy);
+            if qx * qx + qy * qy <= r * r {
+                let o = (y * w + x) * 4;
+                bgra[o] = ((px >> 16) & 0xff) as u8;
+                bgra[o + 1] = ((px >> 8) & 0xff) as u8;
+                bgra[o + 2] = (px & 0xff) as u8;
+            }
+        }
+    }
+}

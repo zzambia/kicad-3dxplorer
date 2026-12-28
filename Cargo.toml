@@ -1,0 +1,29 @@
+[package]
+name = "kicad-3dxplorer"
+version = "0.1.0"
+edition = "2021"
+description = "KiCad 3Dxplorer: visualizzatore 3D di schede KiCad scritto in Rust con GPUI-Kit"
+
+[[bin]]
+name = "kicad-3dxplorer"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI-Kit: GPUI + GPUI Component + icone. `test-support` abilita la cattura
+# dell'immagine della finestra usata dall'opzione --screenshot.
+gpui-kit = { version = "1.2.0", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_System_Com"] }
+
+# Il disegno 3D e' fatto dal programma stesso: serve codice ottimizzato anche
+# nella build di sviluppo, altrimenti la rotazione della scheda e' lenta.
+[profile.dev]
+opt-level = 2
+debug = false
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2

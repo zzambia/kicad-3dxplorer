@@ -1,0 +1,4 @@
+# Build output (programs, temporary files, test pictures)
+/target/
+# Pictures taken while testing
+/shots/
