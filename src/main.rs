@@ -1,5 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! KiCad 3Dxplorer: visualizzatore 3D per schede KiCad, con interfaccia GPUI-Kit.
+//! KiCad 3Dxplorer: a 3D viewer for KiCad boards, with a GPUI-Kit interface.
 
 mod dialogs;
 mod edges;
@@ -1830,7 +1830,7 @@ impl Render for Viewer {
             }
         }
 
-        // Follow the system colours while the theme is "Come il sistema".
+        // Follow the system colours while the theme is "Same as system".
         if self.theme_choice == ThemeChoice::System && appearance_is_dark(window) != cx.theme().is_dark() {
             apply_theme(ThemeChoice::System, window, cx);
         }
@@ -2048,7 +2048,7 @@ fn bench(argv: &[String]) -> bool {
 fn export(argv: &[String]) -> bool {
     let Some(i) = argv.iter().position(|a| a == "--export") else { return false };
     let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
-    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "vista.png".into()));
+    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "view.png".into()));
     let mut v = Viewer::new(board, None);
     apply_view_args(&mut v, argv);
     let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, 3, 1.0);
@@ -2068,7 +2068,7 @@ fn export(argv: &[String]) -> bool {
 fn export_sheet_cli(argv: &[String]) -> bool {
     let Some(i) = argv.iter().position(|a| a == "--sheet") else { return false };
     let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
-    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "tavola.pdf".into()));
+    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "sheet.pdf".into()));
     let layout = match argv.get(i + 3).map(|s| s.as_str()) {
         Some("current") | Some("attuale") => SheetLayout::CurrentView,
         _ => SheetLayout::FourViews,

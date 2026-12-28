@@ -1,101 +1,114 @@
-# Registro delle versioni
+# Changelog
 
-Tutte le modifiche rilevanti di KiCad 3Dxplorer sono annotate qui.
+All notable changes to KiCad 3Dxplorer are recorded here.
 
-## Come si numerano le versioni
+## How versions are numbered
 
-Il progetto segue il [Versionamento Semantico](https://semver.org/lang/it/)
-nella forma `MAGGIORE.MINORE.CORREZIONE`:
+The project follows [Semantic Versioning](https://semver.org/) in the form
+`MAJOR.MINOR.PATCH`:
 
-- **MAGGIORE** — cambiamenti che rompono qualcosa di esistente: opzioni da riga
-  di comando tolte o rinominate, file esportati in un formato diverso,
-  comportamenti cambiati in modo incompatibile.
-- **MINORE** — funzioni nuove che non rompono nulla (un nuovo stile di disegno,
-  un nuovo tipo di esportazione, una nuova sezione dell'interfaccia).
-- **CORREZIONE** — errori corretti, miglioramenti di velocità o di aspetto
-  senza funzioni nuove.
+- **MAJOR** — changes that break something existing: command-line options
+  removed or renamed, exported files in a different format, behaviour changed
+  in an incompatible way.
+- **MINOR** — new features that break nothing (a new drawing style, a new
+  kind of export, a new section of the interface).
+- **PATCH** — bug fixes, speed or appearance improvements without new
+  features.
 
-Finché la versione MAGGIORE è 0 il programma è considerato in sviluppo.
+While the MAJOR version is 0 the program is considered in development.
 
-Ogni versione pubblicata è marcata in Git con un tag annotato `vMAGGIORE.MINORE.CORREZIONE`
-(per esempio `v0.1.0`) sul commit che porta quel numero in `Cargo.toml`.
-Il numero compare anche nel menu Aiuto del programma.
+Every released version is marked in Git with an annotated tag `vMAJOR.MINOR.PATCH`
+(for example `v0.1.0`) on the commit that carries that number in `Cargo.toml`.
+The number also appears in the program's Help menu.
 
-Le modifiche non ancora assegnate a una versione vanno sotto "Non rilasciato".
+Changes not yet assigned to a version go under "Unreleased".
 
-## Non rilasciato
+## Unreleased
 
-## 0.3.1 — 28/12/2026
+## 0.3.2 — 2026-12-28
 
-### Modificato
-- Nuova icona del programma: una scheda verde in prospettiva con un chip e
-  un'orbita, su un quadrato blu arrotondato. È inclusa nel file .exe (Esplora
-  file, barra delle applicazioni, Alt+Tab) e compare nella barra del titolo.
-  Disegnata da `tools/make_icon.py` (versioni semplificate per 16–32 pixel).
-- Il file .exe riporta nome del prodotto, descrizione e versione nelle
-  proprietà di Windows.
+### Changed
+- New `README.md` describing the program, how to build and use it, the
+  command-line options and the project layout.
+- All project documentation is now in English: this changelog, the package
+  description, the comments in `Cargo.toml` and the remaining Italian code
+  comments.
+- The default output names of the command-line exports are now English:
+  `--export` writes `view.png` and `--sheet` writes `sheet.pdf` when no file
+  name is given.
 
-## 0.3.0 — 28/12/2026
+## 0.3.1 — 2026-12-28
 
-### Aggiunto
-- Ogni componente si può mostrare o nascondere (occhio nella lista dei
-  componenti e interruttore "Visibile" nella scheda del componente).
-- Opacità variabile per componente (cursore da 0 a 100%): il componente
-  diventa trasparente e lascia vedere cosa c'è dietro; negli stili a linee
-  ne mostra anche gli spigoli interni.
-- Pulsanti "Mostra tutti", "Nascondi tutti", "Tutti opachi" e "Mostra solo
-  questo"; conteggio dei componenti nascosti e trasparenti.
-- Visibilità e opacità valgono anche per le immagini salvate, la tavola A4 e
-  l'aggancio delle misure. Opzioni `--hide` e `--opacity` per le prove.
+### Changed
+- New program icon: a green board in perspective with a chip and an orbit,
+  on a blue rounded square. It is built into the .exe (File Explorer,
+  taskbar, Alt+Tab) and shown in the title bar. Drawn by
+  `tools/make_icon.py` (simplified versions for 16–32 pixels).
+- The .exe shows product name, description and version in its Windows
+  properties.
 
-### Corretto
-- Nomi lunghi di impronta e modello 3D non escono più dal riquadro del
-  componente selezionato.
+## 0.3.0 — 2026-12-28
 
-## 0.2.0 — 28/12/2026
+### Added
+- Each component can be shown or hidden (eye in the component list and
+  "Visible" switch in the component card).
+- Variable opacity per component (slider from 0 to 100%): the component
+  becomes transparent and shows what is behind it; in the line styles it also
+  shows its inner edges.
+- "Show all", "Hide all", "All solid" and "Show only this" buttons; count of
+  hidden and transparent components.
+- Visibility and opacity also apply to saved pictures, the A4 sheet and
+  measurement snapping. `--hide` and `--opacity` options for testing.
 
-### Aggiunto
-- Interfaccia multilingua: inglese (lingua principale), italiano, francese,
-  spagnolo, portoghese e tedesco.
-- La lingua segue quella del sistema operativo oppure si sceglie a mano in
-  Aspetto → Lingua; la scelta viene ricordata. Opzione `--lang` per le prove.
-- Testi in file di traduzione esterni al codice (`locales/<lingua>/main.ftl`,
-  formato Fluent), inclusi nel programma; una cartella `locales` accanto al
-  programma li sostituisce senza ricompilare.
-- Tavola A4, nomi dei file proposti, finestre di apertura e salvataggio e
-  messaggi tradotti nella lingua scelta; lettere accentate disegnate anche
-  sulla tavola.
+### Fixed
+- Long footprint and 3D model names no longer overflow the selected
+  component's card.
 
-### Librerie
-- `fluent-bundle` (sistema di traduzione Fluent di Mozilla), `unic-langid`
-  (codici di lingua), `sys-locale` (lingua del sistema operativo).
+## 0.2.0 — 2026-12-28
 
-## 0.1.0 — 28/12/2026
+### Added
+- Multilingual interface: English (main language), Italian, French, Spanish,
+  Portuguese and German.
+- The language follows the operating system or is chosen by hand in
+  Appearance → Language; the choice is remembered. `--lang` option for
+  testing.
+- Texts in translation files outside the code (`locales/<language>/main.ftl`,
+  Fluent format), built into the program; a `locales` folder next to the
+  program replaces them without rebuilding.
+- A4 sheet, suggested file names, open and save dialogs and messages
+  translated into the chosen language; accented letters drawn on the sheet as
+  well.
 
-Prima versione registrata in Git.
+### Libraries
+- `fluent-bundle` (Mozilla's Fluent translation system), `unic-langid`
+  (language codes), `sys-locale` (operating system language).
 
-### Aggiunto
-- Apertura di schede `.kicad_pcb` e di progetti `.kicad_pro` (apre la scheda
-  collegata), con finestra di apertura filtrata e trascinamento dei file.
-- Modelli 3D dei componenti dai file STEP e WRL; blocchi semplici quando un
-  modello manca.
-- Disegno 3D fatto dal programma su più processori, con supercampionamento da
-  fermo, texture a più livelli e zone più nitide quando si avvicina la vista.
-- Serigrafia, maschera di saldatura (sei colori) e rame; fori, vie e contorno.
-- Viste predefinite (3D, sopra, sotto, fronte, retro, sinistra, destra),
-  prospettiva o vista parallela, assi, selezione dei componenti con scheda
-  informativa.
-- Stili di disegno: solido, solido con spigoli, linee nascoste e wireframe.
-- Misure sovrapposte alla vista 3D: due clic per misura, aggancio a piazzole,
-  fori e spigoli della scheda, elenco con scostamenti ΔX, ΔY, ΔZ.
-- Salvataggio della vista come PNG o JPG (anche a doppia risoluzione), con le
-  misure.
-- Tavola A4 con cornice e cartiglio (titolo, revisione, file, data, azienda,
-  stile, scala), con la vista attuale o con quattro viste in scala quotate;
-  salvataggio in PDF, PNG o JPG.
-- Interfaccia GPUI-Kit: barra del titolo propria con i pulsanti della finestra,
-  menu File / Vista / Aspetto / Aiuto, barra degli strumenti, barra laterale a
-  sezioni apribili, lista dei componenti che occupa lo spazio libero.
-- Temi chiaro, scuro o come il sistema, e sfondo della vista 3D separato.
-- Opzioni da riga di comando per prove: `--screenshot`, `--export`, `--sheet`,
+## 0.1.0 — 2026-12-28
+
+First version recorded in Git.
+
+### Added
+- Opening `.kicad_pcb` boards and `.kicad_pro` projects (opens the linked
+  board), with a filtered open dialog and file drag and drop.
+- Component 3D models from STEP and WRL files; simple blocks when a model is
+  missing.
+- 3D drawing done by the program on several processor cores, with
+  supersampling when still, multi-level textures and sharper areas when the
+  view gets closer.
+- Silkscreen, solder mask (six colours) and copper; holes, vias and outline.
+- Preset views (3D, top, bottom, front, back, left, right), perspective or
+  parallel view, axes, component selection with an information card.
+- Drawing styles: solid, solid with edges, hidden line and wireframe.
+- Measurements overlaid on the 3D view: two clicks per measurement, snapping
+  to pads, holes and board edges, list with ΔX, ΔY, ΔZ offsets.
+- Saving the view as PNG or JPG (also at double resolution), with the
+  measurements.
+- A4 sheet with frame and title block (title, revision, file, date, company,
+  style, scale), with the current view or four dimensioned views to scale;
+  saved as PDF, PNG or JPG.
+- GPUI-Kit interface: custom title bar with the window buttons,
+  File / View / Appearance / Help menus, toolbar, sidebar with collapsible
+  sections, component list filling the free space.
+- Light, dark or system theme, and a separate 3D view background.
+- Command-line options for testing: `--screenshot`, `--export`, `--sheet`,
   `--bench`, `--style`, `--measure`, `--view`, `--camera`, `--zoom`, `--theme`.

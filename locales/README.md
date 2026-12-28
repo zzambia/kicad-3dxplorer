@@ -1,4 +1,4 @@
-# Translations / Traduzioni
+# Translations
 
 Interface texts of KiCad 3Dxplorer, one folder per language, in the
 [Fluent](https://projectfluent.org/) format (`.ftl`):

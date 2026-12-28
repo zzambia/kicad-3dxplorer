@@ -1,0 +1,161 @@
+<p align="center">
+  <img src="assets/icon/app.png" width="128" alt="KiCad 3Dxplorer icon">
+</p>
+
+# KiCad 3Dxplorer
+
+A fast desktop 3D viewer for [KiCad](https://www.kicad.org/) printed circuit
+boards, written in Rust with a [GPUI-Kit](https://crates.io/crates/gpui-kit)
+interface.
+
+Open a `.kicad_pcb` board (or a `.kicad_pro` project) and turn it around in
+3D with its components, silkscreen, solder mask and copper. You can take
+measurements on the board, hide components or make them see-through, and
+export pictures or an A4 drawing sheet with a title block.
+
+> KiCad 3Dxplorer is an independent project. It is not made by or affiliated
+> with the KiCad project.
+
+## Features
+
+- **Boards and projects**: opens `.kicad_pcb` files, and `.kicad_pro` projects
+  (it finds the linked board). Use the open dialog or drop a file on the window.
+- **3D models**: reads component models from STEP and VRML (`.wrl`) files,
+  resolving KiCad path variables such as `${KICAD8_3DMODEL_DIR}` and
+  `${KIPRJMOD}`, and the standard KiCad install folders. A simple block
+  stands in when a model is missing.
+- **Fast software renderer**: the program draws the 3D view itself on all
+  processor cores. It supersamples when the view is still, uses multi-level
+  textures, and adds sharper patches when you zoom in, so silkscreen text
+  stays readable.
+- **Board look**: silkscreen, solder mask in six colours, copper, holes,
+  vias and the board outline.
+- **Views**: 3D, top, bottom, front, back, left and right presets; perspective
+  or parallel projection; axes.
+- **Drawing styles**: solid, solid with edges, hidden line, and wireframe.
+- **Components**: a list of all components. Click one to see its reference,
+  value, footprint and 3D model. Each component can be shown or hidden, or
+  made partly transparent with an opacity slider. You can also show only that
+  component.
+- **Measurements**: click two points to measure a distance, overlaid on the
+  3D view. Points snap to pads, holes and board edges, and each measurement
+  lists its ΔX, ΔY and ΔZ.
+- **Export**:
+  - a picture of the view as PNG or JPG, also at double resolution;
+  - an A4 sheet with frame and title block, as PDF, PNG or JPG, with the
+    current view or four dimensioned views to scale.
+- **Interface**: a custom title bar with the menus and window buttons, a
+  toolbar, and a sidebar with collapsible sections. The themes are light, dark
+  or same as system, and the 3D view background can be set separately.
+- **Languages**: English, Italian, French, Spanish, Portuguese and German.
+  The language follows the operating system or is chosen in
+  **Appearance → Language**. See [`locales/README.md`](locales/README.md).
+
+## Mouse controls
+
+| Action | Mouse |
+|---|---|
+| Rotate | Left button drag |
+| Pan | Right button drag, or Shift + drag |
+| Zoom | Wheel |
+| Centre on a point | Double click |
+| Select a component | Click |
+| Measure | **Measure** in the toolbar, then click two points (right click cancels) |
+
+## Building
+
+You need a recent stable [Rust](https://rustup.rs/) toolchain. On Windows you
+also need the Windows SDK, which comes with the Visual Studio Build Tools; it
+puts the icon and version information into the `.exe`.
+
+```sh
+cargo build --release
+```
+
+The program is written to `target/release/kicad-3dxplorer(.exe)`.
+
+The development profile is also optimised (`opt-level = 2`), because the 3D
+view is drawn on the processor and would be too slow without optimisation.
+
+The program has been developed and tested on Windows. GPUI also supports
+macOS and Linux, but the native open and save dialogs are written for Windows
+only.
+
+## Running
+
+```sh
+kicad-3dxplorer                      # opens with a built-in sample board
+kicad-3dxplorer path/to/board.kicad_pcb
+kicad-3dxplorer path/to/project.kicad_pro
+```
+
+### Command-line options
+
+These options exist mostly for testing and for scripted exports. Where an
+option takes a board, `-` means the built-in sample board.
+
+| Option | Meaning |
+|---|---|
+| `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`) |
+| `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
+| `--bench <board> <report.txt>` | Time the 3D drawing and write a report |
+| `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
+| `--style solid\|edges\|hidden\|wire` | Drawing style |
+| `--view iso\|top\|bottom\|front\|back\|left\|right` | Preset view |
+| `--camera yaw,pitch,distance,x,y` | Exact camera (degrees and board millimetres) |
+| `--zoom <factor>` | Zoom in (`2` = twice as close) |
+| `--ortho` | Parallel projection instead of perspective |
+| `--measure x1,y1,z1,x2,y2,z2` | Add a measurement (board millimetres; can be repeated) |
+| `--measure-mode` | Start with the measure tool active |
+| `--select <reference>` | Select a component, e.g. `U1` |
+| `--hide R1,C3` | Hide components |
+| `--opacity U1=0.3,J2=0.5` | Make components see-through (0 = invisible, 1 = solid) |
+| `--theme light\|dark\|system` | Interface theme |
+| `--lang en\|it\|fr\|es\|pt\|de` | Interface language for this run |
+| `--open 0,1,4` | Sidebar sections to open (0 view, 1 mask colour, 2 board, 3 measurements, 4 components) |
+
+Example:
+
+```sh
+kicad-3dxplorer --sheet my_board.kicad_pcb my_board.pdf four --style hidden
+```
+
+## Settings
+
+The chosen language is stored in `%APPDATA%\KiCad 3Dxplorer\settings.ini`
+on Windows.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `src/main.rs` | Window, interface, menus, sidebar and command-line options |
+| `src/pcb.rs`, `src/sexpr.rs` | Reading KiCad board files (S-expressions) |
+| `src/scene.rs` | Building the 3D scene from the board and its models |
+| `src/step.rs`, `src/vrml.rs` | STEP and VRML 3D model readers, model path resolution |
+| `src/render.rs` | Multi-threaded software renderer (z-buffer, supersampling, transparency) |
+| `src/edges.rs` | Edges for the line drawing styles |
+| `src/texture.rs` | Silkscreen, mask and copper textures with levels of detail |
+| `src/overlay.rs` | Measurements drawn over the 3D view |
+| `src/sheet.rs`, `src/font.rs` | A4 sheet with title block, and its line font |
+| `src/dialogs.rs` | Native open and save dialogs |
+| `src/i18n.rs` | Language choice and Fluent translations |
+| `src/sample.rs` | The built-in sample board |
+| `locales/` | Translation files, one folder per language |
+| `assets/icon/` | Program icon (`.ico` and `.png`) |
+| `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
+| `build.rs` | Puts the icon and version information into the Windows `.exe` |
+
+## Versioning
+
+The project follows [Semantic Versioning](https://semver.org/). Each release
+is tagged in Git as `vMAJOR.MINOR.PATCH`, and the changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+## Libraries
+
+- [gpui-kit](https://crates.io/crates/gpui-kit): GPUI, GPUI Component and icons
+- [image](https://crates.io/crates/image): PNG and JPG export
+- [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
+- [windows-sys](https://crates.io/crates/windows-sys), [raw-window-handle](https://crates.io/crates/raw-window-handle): native dialogs
+- [winresource](https://crates.io/crates/winresource): icon in the Windows `.exe`

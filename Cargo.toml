@@ -1,8 +1,9 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
-description = "KiCad 3Dxplorer: visualizzatore 3D di schede KiCad scritto in Rust con GPUI-Kit"
+description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
+readme = "README.md"
 
 [[bin]]
 name = "kicad-3dxplorer"
@@ -10,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 fluent-bundle = "0.16"
-# GPUI-Kit: GPUI + GPUI Component + icone. `test-support` abilita la cattura
-# dell'immagine della finestra usata dall'opzione --screenshot.
+# GPUI-Kit: GPUI + GPUI Component + icons. `test-support` enables capturing
+# the window picture, used by the --screenshot option.
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 raw-window-handle = "0.6"
@@ -24,8 +25,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
 
-# Il disegno 3D e' fatto dal programma stesso: serve codice ottimizzato anche
-# nella build di sviluppo, altrimenti la rotazione della scheda e' lenta.
+# The program draws the 3D view itself, so even the development build needs
+# optimised code, otherwise turning the board is slow.
 [profile.dev]
 opt-level = 2
 debug = false
