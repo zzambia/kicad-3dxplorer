@@ -25,6 +25,16 @@ Le modifiche non ancora assegnate a una versione vanno sotto "Non rilasciato".
 
 ## Non rilasciato
 
+## 0.3.1 — 28/12/2026
+
+### Modificato
+- Nuova icona del programma: una scheda verde in prospettiva con un chip e
+  un'orbita, su un quadrato blu arrotondato. È inclusa nel file .exe (Esplora
+  file, barra delle applicazioni, Alt+Tab) e compare nella barra del titolo.
+  Disegnata da `tools/make_icon.py` (versioni semplificate per 16–32 pixel).
+- Il file .exe riporta nome del prodotto, descrizione e versione nelle
+  proprietà di Windows.
+
 ## 0.3.0 — 28/12/2026
 
 ### Aggiunto

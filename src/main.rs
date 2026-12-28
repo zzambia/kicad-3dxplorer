@@ -80,6 +80,16 @@ impl Preset {
 
 const APP_NAME: &str = "KiCad 3Dxplorer";
 
+/// The program icon (drawn by tools/make_icon.py), shown in the title bar.
+/// The same picture is in the .exe as the Windows icon (see build.rs).
+fn app_icon() -> Arc<gpui::Image> {
+    static ICON: std::sync::OnceLock<Arc<gpui::Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/icon/app.png").to_vec()))
+    })
+    .clone()
+}
+
 /// Colours of the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ThemeChoice {
@@ -1240,7 +1250,7 @@ impl Viewer {
                     .px_2()
                     .mr_2()
                     .items_center()
-                    .child(Icon::new(IconName::Cpu).small().text_color(theme.primary))
+                    .child(img(app_icon()).size(px(18.0)).flex_none())
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(APP_NAME)),
             )
             .child(file)
