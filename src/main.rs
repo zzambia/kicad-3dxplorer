@@ -2,6 +2,7 @@
 //! KiCad 3Dxplorer: a 3D viewer for KiCad boards, with a GPUI-Kit interface.
 
 mod cluster;
+mod example;
 mod smooth;
 mod dialogs;
 mod edges;
@@ -432,7 +433,20 @@ impl Viewer {
         v
     }
 
+    /// The example board (CM5 MINIMA, see example.rs); if it cannot be
+    /// unpacked, the small board drawn by sample.rs.
     fn load_sample(&mut self) {
+        if let Some(path) = example::board_path() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(mut b) = pcb::parse_board(&String::from_utf8_lossy(&bytes), &name) {
+                    b.path = Some(path);
+                    self.error = None;
+                    self.set_board(b);
+                    return;
+                }
+            }
+        }
         match pcb::parse_board(&sample::board_text(), &t!("sample-board-name")) {
             Ok(b) => self.set_board(b),
             Err(e) => self.error = Some(e),
@@ -442,6 +456,9 @@ impl Viewer {
     fn load_path(&mut self, path: PathBuf) {
         // A KiCad project opens the board that goes with it.
         let path = dialogs::board_for(&path);
+        // Absolute, so models found through the board's folder (${KIPRJMOD})
+        // resolve the same whatever the current folder is.
+        let path = std::path::absolute(&path).unwrap_or(path);
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let text = match std::fs::read(&path) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -1332,6 +1349,9 @@ impl Viewer {
                 .label(t!("measure-mode"))
                 .item(PopupMenuItem::new(t!("help-measure-click")).disabled(true))
                 .item(PopupMenuItem::new(t!("help-measure-cancel")).disabled(true))
+                .separator()
+                .item(PopupMenuItem::new(t!("help-example-credit")).disabled(true))
+                .item(PopupMenuItem::new(t!("help-example-licence")).disabled(true))
                 .separator()
                 .label(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")))
         });

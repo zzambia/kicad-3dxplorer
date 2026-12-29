@@ -55,7 +55,7 @@ menu-look = Apariencia
 menu-help = Ayuda
 file-open = Abrir placa o proyecto…
 file-reload = Recargar
-file-sample = Abrir placa de ejemplo
+file-sample = Abrir placa de ejemplo (CM5 MINIMA)
 file-save-image = Guardar imagen de la vista…
 file-save-image-2x = Guardar imagen en alta resolución (2×)…
 file-sheet-header = Lámina A4 con cajetín (PDF, PNG o JPG)
@@ -85,6 +85,8 @@ help-wheel = Rueda: acercar / alejar
 help-double = Doble clic: centrar en un componente
 help-measure-click = Clic: primer punto, luego segundo punto
 help-measure-cancel = Botón derecho: cancelar el punto iniciado
+help-example-credit = Placa de ejemplo: CM5 MINIMA de Pierluigi Colangeli
+help-example-licence = Hardware abierto, CERN-OHL-S-2.0
 
 ## Barra de herramientas
 

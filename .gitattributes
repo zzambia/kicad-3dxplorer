@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+# The example board and its models are kept byte for byte as published.
+assets/sample/** -text

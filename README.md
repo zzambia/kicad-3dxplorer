@@ -20,6 +20,9 @@ export pictures or an A4 drawing sheet with a title block.
 
 - **Boards and projects**: opens `.kicad_pcb` files, and `.kicad_pro` projects
   (it finds the linked board). Use the open dialog or drop a file on the window.
+- **Example board**: starts with a real board,
+  [CM5 MINIMA REV3](https://github.com/piecol/CM5_MINIMA_REV3) (see
+  [Example board](#example-board)).
 - **3D models**: reads component models from STEP and VRML (`.wrl`) files,
   resolving KiCad path variables such as `${KICAD8_3DMODEL_DIR}` and
   `${KIPRJMOD}`, and the standard KiCad install folders. A simple block
@@ -89,7 +92,7 @@ only.
 ## Running
 
 ```sh
-kicad-3dxplorer                      # opens with a built-in sample board
+kicad-3dxplorer                      # opens with the example board (CM5 MINIMA)
 kicad-3dxplorer path/to/board.kicad_pcb
 kicad-3dxplorer path/to/project.kicad_pro
 ```
@@ -97,7 +100,7 @@ kicad-3dxplorer path/to/project.kicad_pro
 ### Command-line options
 
 These options exist mostly for testing and for scripted exports. Where an
-option takes a board, `-` means the built-in sample board.
+option takes a board, `-` means the example board.
 
 | Option | Meaning |
 |---|---|
@@ -151,7 +154,9 @@ on Windows.
 | `src/sheet.rs`, `src/font.rs` | A4 sheet with title block, and its line font |
 | `src/dialogs.rs` | Native open and save dialogs |
 | `src/i18n.rs` | Language choice and Fluent translations |
-| `src/sample.rs` | The built-in sample board |
+| `src/example.rs` | The example board: unpacks it from the program on first use |
+| `src/sample.rs` | A small drawn board, used if the example cannot be unpacked |
+| `assets/sample/CM5_MINIMA_REV3/` | The example board and its 3D models, unmodified, with its licence and `NOTICE.md` |
 | `locales/` | Translation files, one folder per language |
 | `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
@@ -171,7 +176,7 @@ Pushing a tag starts the **Release** workflow
 
 1. it checks that the tag matches `version` in `Cargo.toml` (and stops if not);
 2. it builds the program for Windows x64 and Windows ARM64;
-3. it draws the sample board with the x64 build as a quick test;
+3. it draws the example board with the x64 build as a quick test;
 4. it publishes a GitHub release named after the version, with one zip per
    platform (the program, this README, the changelog and the translation
    files), a `SHA256SUMS.txt` file, and that version's changelog section as
@@ -190,10 +195,27 @@ A release can be rebuilt from **Actions → Release → Run workflow** with an
 existing tag. Tags with a suffix (for example `v0.6.0-beta.1`) are published
 as pre-releases.
 
+## Example board
+
+The example is **CM5 MINIMA REV3**, a compact carrier board for the
+Raspberry Pi Compute Module 5 designed by **Pierluigi Colangeli**
+([piecol/CM5_MINIMA_REV3](https://github.com/piecol/CM5_MINIMA_REV3)),
+published under the CERN Open Hardware Licence Version 2 – Strongly
+Reciprocal (CERN-OHL-S-2.0). The board file and the 3D models it shows are
+included unmodified, with the licence, in
+[`assets/sample/CM5_MINIMA_REV3`](assets/sample/CM5_MINIMA_REV3); its
+[`NOTICE.md`](assets/sample/CM5_MINIMA_REV3/NOTICE.md) lists the source
+commit and what was left out. The program unpacks these files into
+`%LOCALAPPDATA%\KiCad 3Dxplorer\examples` the first time the example is
+opened. Two connectors (Ethernet and the M.2 socket) refer to models that
+were never published, so they appear as simple blocks. KiCad 3Dxplorer is not
+made by or affiliated with the designer or Raspberry Pi.
+
 ## Libraries
 
 - [gpui-kit](https://crates.io/crates/gpui-kit): GPUI, GPUI Component and icons
 - [image](https://crates.io/crates/image): PNG and JPG export
+- [flate2](https://crates.io/crates/flate2): packing the example board into the program
 - [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
 - [rayon](https://crates.io/crates/rayon): worker thread pool for the processor renderer
 - [windows](https://crates.io/crates/windows): Direct3D 11 for the graphics card renderer

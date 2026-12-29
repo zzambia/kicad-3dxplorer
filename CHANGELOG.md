@@ -25,6 +25,23 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-29
+
+### Added
+- A real example board: **CM5 MINIMA REV3**, an open hardware carrier board
+  for the Raspberry Pi Compute Module 5 by Pierluigi Colangeli
+  (CERN-OHL-S-2.0), with 112 components and its own 3D models. It opens at startup and
+  from **File → Open example board**. The board and its models are carried
+  inside the program and unpacked on first use into the user's local
+  application data folder; see `assets/sample/CM5_MINIMA_REV3/NOTICE.md`.
+  The Help menu credits the design and its licence. If the example cannot be
+  unpacked, the small drawn board of earlier versions is shown instead.
+
+### Fixed
+- A board opened through a relative path (for example from the command
+  line) could not find the 3D models in its own folder (`${KIPRJMOD}`), so
+  they were drawn as plain blocks.
+
 ## 0.5.2 — 2026-12-28
 
 ### Added

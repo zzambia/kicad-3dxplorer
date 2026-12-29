@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
@@ -10,6 +10,8 @@ name = "kicad-3dxplorer"
 path = "src/main.rs"
 
 [dependencies]
+# Unpacks the example board built into the program (see build.rs).
+flate2 = "1.2"
 fluent-bundle = "0.16"
 # GPUI-Kit: GPUI + GPUI Component + icons. `test-support` enables capturing
 # the window picture, used by the --screenshot option.
@@ -25,6 +27,10 @@ unic-langid = "0.9"
 # GPUI uses for its own drawing).
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 windows-sys ={ version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_System_Com"] }
+
+[build-dependencies]
+# Packs the example board (assets/sample) into the program.
+flate2 = "1.2"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.34"
