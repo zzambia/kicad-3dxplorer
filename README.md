@@ -2,19 +2,62 @@
   <img src="assets/icon/app.png" width="128" alt="KiCad 3Dxplorer icon">
 </p>
 
-# KiCad 3Dxplorer
+<h1 align="center">KiCad 3Dxplorer</h1>
 
-A fast desktop 3D viewer for [KiCad](https://www.kicad.org/) printed circuit
-boards, written in Rust with a [GPUI-Kit](https://crates.io/crates/gpui-kit)
-interface.
+<p align="center">
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.14.1" src="https://img.shields.io/badge/release-v0.14.1-2f7d46?logo=github"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release builds on GitHub Actions" src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&amp;logoColor=white"></a>
+  <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
+  <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
+  <br>
+  <img alt="Written in Rust with GPUI-Kit" src="https://img.shields.io/badge/Rust-GPUI--Kit-B7410E?logo=rust&amp;logoColor=white">
+  <img alt="Ray tracing on Vulkan, DirectX 12 and Metal" src="https://img.shields.io/badge/ray%20tracing-Vulkan%20%7C%20DirectX%2012%20%7C%20Metal-6f42c1">
+  <img alt="Six languages" src="https://img.shields.io/badge/languages-EN%20IT%20FR%20ES%20PT%20DE-informational">
+</p>
+
+<p align="center">
+  A fast desktop 3D viewer for <a href="https://www.kicad.org/">KiCad</a> printed circuit boards,<br>
+  written in Rust with a <a href="https://crates.io/crates/gpui-kit">GPUI-Kit</a> interface.
+</p>
+
+![KiCad 3Dxplorer: the example board path-traced, with the lighting panel open](docs/screenshots/main-window.jpg)
 
 Open a `.kicad_pcb` board (or a `.kicad_pro` project) and turn it around in
-3D with its components, silkscreen, solder mask and copper. You can take
-measurements on the board, hide components or make them see-through, and
-export pictures or an A4 drawing sheet with a title block.
+3D with its components, solder joints, silkscreen, solder mask and copper.
+Switch on the realistic look and, when the view is still, it refines into a
+path-traced picture, on the graphics card's ray-tracing hardware where there
+is one; a panel over the view sets the light. You can take measurements on
+the board, hide components or make them see-through, and export pictures or
+an A4 drawing sheet with a title block.
 
 > KiCad 3Dxplorer is an independent project. It is not made by or affiliated
 > with the KiCad project.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![A DIP switch and its resistors, path-traced in sunlight](docs/screenshots/pathtraced-dip-switch.jpg) | ![A TSSOP chip with its solder joints, path-traced in the studio light](docs/screenshots/pathtraced-tssop.jpg) |
+| Path tracing in sunlight: shadows, reflections and light bounced between the parts. | Close-up of the solder joints and gull-wing leads, studio light. |
+| ![Dark theme, solid with edges, a selected switch and a measurement of the board width](docs/screenshots/dark-theme-measure.jpg) | ![A4 drawing sheet with four dimensioned views and a title block](docs/screenshots/a4-sheet.jpg) |
+| Dark theme, solid with edges: a selected component and a measurement. | A4 drawing sheet: four dimensioned views to scale and a title block. |
+
+All screenshots show the built-in example board, the
+[Tiny Tapeout 4+ demo board](#example-board).
+
+## Download
+
+Ready-made programs are on the [Releases](https://github.com/zzambia/kicad-3dxplorer/releases/latest) page, one zip
+per platform:
+
+| File | For |
+|---|---|
+| `kicad-3dxplorer-vX.Y.Z-windows-x64.zip` | Windows 10/11 on Intel or AMD processors |
+| `kicad-3dxplorer-vX.Y.Z-windows-arm64.zip` | Windows 11 on ARM (Snapdragon X) |
+| `kicad-3dxplorer-vX.Y.Z-macos-arm64.zip` | Macs with Apple Silicon. The program is not signed: the first time, right-click it and choose **Open** |
+
+Unzip it and start `kicad-3dxplorer`, keeping the files of the zip together.
+`SHA256SUMS.txt` on the same page lists the checksums of the zips.
 
 ## Features
 
@@ -198,6 +241,7 @@ on Windows.
 | `assets/sample/tinytapeout-demo/` | The example board and the 3D models it uses, with its licence and `NOTICE.md` |
 | `locales/` | Translation files, one folder per language |
 | `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
+| `docs/screenshots/` | The pictures in this README |
 | `docs/PATHTRACERS.md` | Comparison of the built-in path tracer with other path tracers and hardware ray tracing |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
@@ -206,6 +250,10 @@ on Windows.
 | `build.rs` | Puts the icon and version information into the Windows `.exe` |
 
 ## Versioning and releases
+
+The release badge at the top of this README carries the version number by
+hand (live badges cannot read a private repository); update it together with
+`Cargo.toml`, and the release check warns when they differ.
 
 The project follows [Semantic Versioning](https://semver.org/). Each release
 is tagged in Git as `vMAJOR.MINOR.PATCH`, and the changes are listed in

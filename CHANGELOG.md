@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.14.1 — 2026-12-30
+
+### Changed
+- README: badges (release, builds, platforms, ray tracing, languages),
+  screenshots of the example board (window with the lighting panel,
+  path-traced close-ups, dark theme with a measurement, A4 sheet) and a
+  Download section with the zip for each platform.
+- The release check warns when the README's release badge is behind the tag.
+
 ## 0.14.0 — 2026-12-30
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.14.0"
+version = "0.14.1"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
