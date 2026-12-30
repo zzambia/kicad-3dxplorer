@@ -1,6 +1,6 @@
 //! A compact STEP (ISO 10303-21, AP203/AP214) reader for KiCad component
 //! models: it reads the B-rep faces (planes, cylinders, cones, spheres, tori,
-//! surfaces of revolution, B-spline patches), their edge loops (lines, circles, ellipses, B-splines)
+//! surfaces of revolution and of linear extrusion, B-spline patches), their edge loops (lines, circles, ellipses, B-splines)
 //! and per-face colours, and turns them into coloured triangles in millimetres.
 
 use crate::render::{v3, V3};
@@ -834,12 +834,15 @@ enum Surf {
     Torus(Frame, f64, f64),
     /// SURFACE_OF_REVOLUTION: the frame's z is the axis.
     Revolve(Frame, Profile),
+    /// SURFACE_OF_LINEAR_EXTRUSION: the curve in the frame's x-y plane,
+    /// pushed along its z. u runs along the curve, v along z.
+    Extrude(Frame, Profile),
 }
 
 impl Surf {
     fn frame(&self) -> &Frame {
         match self {
-            Surf::Plane(f) | Surf::Cyl(f, _) | Surf::Cone(f, _, _) | Surf::Sphere(f, _) | Surf::Torus(f, _, _) | Surf::Revolve(f, _) => f,
+            Surf::Plane(f) | Surf::Cyl(f, _) | Surf::Cone(f, _, _) | Surf::Sphere(f, _) | Surf::Torus(f, _, _) | Surf::Revolve(f, _) | Surf::Extrude(f, _) => f,
         }
     }
     fn periodic(&self) -> (bool, bool) {
@@ -848,6 +851,7 @@ impl Surf {
             Surf::Cyl(..) | Surf::Cone(..) | Surf::Sphere(..) => (true, false),
             Surf::Torus(..) => (true, true),
             Surf::Revolve(_, p) => (true, p.closed),
+            Surf::Extrude(_, p) => (p.closed, false),
         }
     }
     fn to_uv(&self, p: D3) -> P2 {
@@ -864,6 +868,7 @@ impl Surf {
                 [u, lz.atan2(rad)]
             }
             Surf::Revolve(_, prof) => [ly.atan2(lx), prof.locate((lx * lx + ly * ly).sqrt(), lz)],
+            Surf::Extrude(_, prof) => [prof.locate(lx, ly), lz],
         }
     }
     fn from_uv(&self, uv: P2) -> D3 {
@@ -880,6 +885,10 @@ impl Surf {
                 let (r, h) = prof.at(v);
                 f.o.add(ring(r)).add(f.z.mul(h))
             }
+            Surf::Extrude(_, prof) => {
+                let (a, b) = prof.at(u);
+                f.o.add(f.x.mul(a)).add(f.y.mul(b)).add(f.z.mul(v))
+            }
         }
     }
     /// Metric scale of (u, v) so the triangulation works on nearly true shapes.
@@ -894,6 +903,7 @@ impl Surf {
                 let r = prof.pts.iter().map(|p| p[0]).sum::<f64>() / prof.pts.len().max(1) as f64;
                 (r.max(0.05), if prof.closed { prof.len() / TAU } else { 1.0 })
             }
+            Surf::Extrude(_, prof) => (if prof.closed { prof.len() / TAU } else { 1.0 }, 1.0),
         }
     }
     /// Largest step in u and in v between the points of a curved face's
@@ -904,6 +914,11 @@ impl Surf {
             Surf::Cyl(..) | Surf::Cone(..) => (0.24, f64::MAX),
             Surf::Sphere(..) | Surf::Torus(..) => (0.24, 0.3),
             Surf::Revolve(_, prof) => (0.24, if prof.closed { 0.3 } else { (prof.len() / 12.0).max(1e-4) }),
+            // One column per piece of the sampled curve; straight along v.
+            Surf::Extrude(_, prof) => {
+                let pieces = prof.pts.len().saturating_sub(1).max(1) as f64;
+                (if prof.closed { TAU / pieces } else { (prof.len() / pieces).max(1e-4) }, f64::MAX)
+            }
         }
     }
 }
@@ -1163,18 +1178,10 @@ pub struct StepMesh {
     pub tris: Vec<([V3; 3], [f32; 3])>,
 }
 
-/// SURFACE_OF_REVOLUTION('', curve, AXIS1_PLACEMENT('', point, direction)):
-/// its profile curve as distance from the axis and height along it.
-fn revolution(m: &Model, s: &Ent, loops: &[Vec<D3>]) -> Option<Surf> {
-    let curve = m.curve(s.args.get(1)?.r()?)?;
-    let axis = m.ent(s.args.get(2)?.r()?)?;
-    let o = m.point(axis.args.get(1)?.r()?)?;
-    let z = axis.args.get(2).and_then(|a| a.r()).and_then(|r| m.dir(r)).unwrap_or(d3(0.0, 0.0, 1.0));
-    let x = if z.x.abs() < 0.9 { d3(1.0, 0.0, 0.0) } else { d3(0.0, 1.0, 0.0) };
-    let x = x.sub(z.mul(x.dot(z))).norm();
-    let frame = Frame { o, x, y: z.cross(x), z };
-    // The curve as 3D points.
-    let pts: Vec<D3> = match curve.name.as_str() {
+/// A curve of a swept surface as 3D points: circles and ellipses whole, lines
+/// over the stretch the face's edges reach, B-splines sampled.
+fn curve_points(m: &Model, curve: &Ent, loops: &[Vec<D3>]) -> Option<Vec<D3>> {
+    Some(match curve.name.as_str() {
         "CIRCLE" | "ELLIPSE" => {
             let f = m.frame(curve.args.get(1)?.r()?)?;
             let r1 = curve.args.get(2)?.f()?;
@@ -1200,7 +1207,52 @@ fn revolution(m: &Model, s: &Ent, loops: &[Vec<D3>]) -> Option<Surf> {
         "B_SPLINE_CURVE_WITH_KNOTS" => bspline_curve(m, &curve.args)?,
         "" => complex_bspline(m, curve)?,
         _ => return None,
-    };
+    })
+}
+
+/// SURFACE_OF_LINEAR_EXTRUSION('', curve, VECTOR('', direction, length)):
+/// the curve pushed along a direction (the walls of raised lettering, for
+/// example), as the curve in the plane across that direction.
+fn extrusion(m: &Model, s: &Ent, loops: &[Vec<D3>]) -> Option<Surf> {
+    let curve = m.curve(s.args.get(1)?.r()?)?;
+    let vec = m.ent(s.args.get(2)?.r()?)?;
+    let z = m.dir(vec.args.get(1)?.r()?)?;
+    let pts = curve_points(m, curve, loops)?;
+    if pts.len() < 2 {
+        return None;
+    }
+    let o = pts[0];
+    let x = if z.x.abs() < 0.9 { d3(1.0, 0.0, 0.0) } else { d3(0.0, 1.0, 0.0) };
+    let x = x.sub(z.mul(x.dot(z))).norm();
+    let y = z.cross(x);
+    let closed = pts[0].sub(pts[pts.len() - 1]).len() < 1e-7;
+    let mut prof: Vec<[f64; 3]> = Vec::with_capacity(pts.len());
+    let mut len = 0.0;
+    for p in &pts {
+        let d = p.sub(o);
+        let (a, b) = (d.dot(x), d.dot(y));
+        if let Some(q) = prof.last() {
+            len += ((a - q[0]).powi(2) + (b - q[1]).powi(2)).sqrt();
+        }
+        prof.push([a, b, len]);
+    }
+    if len <= 1e-9 {
+        return None;
+    }
+    Some(Surf::Extrude(Frame { o, x, y, z }, Profile { pts: prof, closed }))
+}
+
+/// SURFACE_OF_REVOLUTION('', curve, AXIS1_PLACEMENT('', point, direction)):
+/// its profile curve as distance from the axis and height along it.
+fn revolution(m: &Model, s: &Ent, loops: &[Vec<D3>]) -> Option<Surf> {
+    let curve = m.curve(s.args.get(1)?.r()?)?;
+    let axis = m.ent(s.args.get(2)?.r()?)?;
+    let o = m.point(axis.args.get(1)?.r()?)?;
+    let z = axis.args.get(2).and_then(|a| a.r()).and_then(|r| m.dir(r)).unwrap_or(d3(0.0, 0.0, 1.0));
+    let x = if z.x.abs() < 0.9 { d3(1.0, 0.0, 0.0) } else { d3(0.0, 1.0, 0.0) };
+    let x = x.sub(z.mul(x.dot(z))).norm();
+    let frame = Frame { o, x, y: z.cross(x), z };
+    let pts = curve_points(m, curve, loops)?;
     if pts.len() < 2 {
         return None;
     }
@@ -1358,6 +1410,7 @@ pub fn load(path: &Path) -> Option<StepMesh> {
                 "SPHERICAL_SURFACE" => Some(Surf::Sphere(fr?, s.args.get(2)?.f()?)),
                 "TOROIDAL_SURFACE" => Some(Surf::Torus(fr?, s.args.get(2)?.f()?, s.args.get(3)?.f()?)),
                 "SURFACE_OF_REVOLUTION" => revolution(&m, s, &loops),
+                "SURFACE_OF_LINEAR_EXTRUSION" => extrusion(&m, s, &loops),
                 _ => None,
             }
         });
@@ -1523,5 +1576,6 @@ impl Placer {
         }
     }
 }
+
 
 

@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-30
+
+### Fixed
+- STEP surfaces of linear extrusion (a curve pushed along a direction, such
+  as the walls of raised lettering) are now read instead of being guessed as
+  flat. The guess filled the inside of curved letters with stray triangles,
+  which showed as hatching and slivers on the numbers of the example board's
+  DIP switch (SW4).
+
 ## 0.7.0 — 2026-12-30
 
 ### Changed
