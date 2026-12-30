@@ -414,6 +414,15 @@ impl Terminal {
 
 const TERMINAL_GRID: usize = 10;
 
+/// Colours of metal in component models: tin, silver, nickel or gold.
+fn is_metal(c: [f32; 3]) -> bool {
+    let lum = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let sat = c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+    let grey = lum > 0.45 && sat < 0.2;
+    let gold = c[0] > 0.6 && c[1] > 0.45 && c[2] < 0.5 && c[0] > c[2] + 0.2;
+    grey || gold
+}
+
 fn terminal_over(pad: &crate::pcb::Pad, model: &[[V3; 3]], surface: f64, up: f64) -> Option<Terminal> {
     if model.is_empty() {
         return None;
@@ -705,7 +714,8 @@ pub fn build(
             }
         }
         if opts.solder && fitted {
-            let model: Vec<[V3; 3]> = tris[model_start..].iter().map(|tr| tr.p).collect();
+            // Solder wets metal only: the part's terminals, not its body.
+            let model: Vec<[V3; 3]> = tris[model_start..].iter().filter(|tr| is_metal(tr.color)).map(|tr| tr.p).collect();
             add_solder(&mut tris, fp, obj, t, &model);
         }
         if !drawn && opts.components && kind_on {

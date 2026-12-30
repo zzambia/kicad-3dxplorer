@@ -25,6 +25,19 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-30
+
+### Fixed
+- Solder fillets now wet only the metal parts of a component (tin, silver
+  or gold-coloured faces of its model). On parts whose body sits on the
+  terminals, such as the Murata DFE201610P inductors, the fillet climbed the
+  body's side and lay on top of it, showing as dark hatching that flickered
+  while the board moved.
+
+### Added
+- `--moving` for `--export`: save the quick picture drawn while the board is
+  being turned, for comparing it with the still one.
+
 ## 0.9.1 — 2026-12-30
 
 ### Changed

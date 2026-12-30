@@ -109,7 +109,7 @@ option takes a board, `-` means the example board.
 
 | Option | Meaning |
 |---|---|
-| `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`); add `--gpu` to draw it on the graphics card |
+| `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`); add `--gpu` to draw it on the graphics card, `--moving` for the quick picture shown while turning |
 | `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
 | `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |

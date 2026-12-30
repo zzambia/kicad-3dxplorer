@@ -2526,7 +2526,9 @@ fn export(argv: &[String]) -> bool {
     let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "view.png".into()));
     let mut v = Viewer::new(board, None);
     apply_view_args(&mut v, argv);
-    let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, 3, 1.0);
+    // `--moving`: the quick picture drawn while the board is being turned.
+    let ss = if argv.iter().any(|a| a == "--moving") { 1 } else { 3 };
+    let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, ss, 1.0);
     opts.axes = true;
     opts.opacity = Some(v.opacity.clone());
     // `--gpu`: draw it with the graphics card instead (for comparing the two).
