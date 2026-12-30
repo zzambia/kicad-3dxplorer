@@ -42,6 +42,8 @@ export pictures or an A4 drawing sheet with a title block.
 - **Views**: 3D, top, bottom, front, back, left and right presets; perspective
   or parallel projection; axes.
 - **Drawing styles**: solid, solid with edges, hidden line, and wireframe.
+- **Not-fitted parts**: parts marked "do not populate" are left off the
+  board, as built; a switch shows them fitted and soldered anyway.
 - **Components**: a list of all components (only the visible rows are built,
   so long lists stay fast). Click one to see its reference,
   value, footprint and 3D model. Each component can be shown or hidden, or
@@ -112,6 +114,7 @@ option takes a board, `-` means the example board.
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
 | `--cpu` | Start with the processor renderer instead of the graphics card |
 | `--no-solder` | Start without solder joints on the pads |
+| `--dnp` | Also show parts marked "do not populate", fitted and soldered |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |

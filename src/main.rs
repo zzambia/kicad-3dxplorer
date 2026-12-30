@@ -386,7 +386,7 @@ impl Viewer {
             info: None,
             cache: ModelCache::default(),
             look: LookOptions { mask: true, silk: true, copper: true, mask_color: MaskColor::Green },
-            sopts: SceneOptions { components: true, smd: true, tht: true, models: true, silk: None, solder: !std::env::args().any(|a| a == "--no-solder") },
+            sopts: SceneOptions { components: true, smd: true, tht: true, models: true, silk: None, solder: !std::env::args().any(|a| a == "--no-solder"), dnp: std::env::args().any(|a| a == "--dnp") },
             cam: Camera { target: v3(0.0, 0.0, 0.0), dist: 100.0, yaw: -118.0, pitch: 36.0, perspective: true, fov: 30.0 },
             preset: Some(Preset::Iso),
             bg3d: Bg3D::Auto,
@@ -1535,6 +1535,7 @@ impl Viewer {
         let theme = cx.theme().clone();
         let eye_tip: SharedString = t!("comp-eye-tip").into();
         let bottom: SharedString = t!("tag-bottom").into();
+        let dnp: SharedString = t!("tag-dnp").into();
         let order = self.comp_order.clone();
         let ref_w = self.ref_w;
         order[range.start.min(order.len())..range.end.min(order.len())]
@@ -1568,6 +1569,7 @@ impl Viewer {
                             .child(fp.reference.clone()),
                     )
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
+                    .when(fp.dnp, |d| d.child(Tag::secondary().xsmall().child(dnp.clone())))
                     .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(bottom.clone())))
                     .when(!hidden && alpha < 0.995, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{:.0}%", alpha * 100.0))))
                     .child(
@@ -1622,6 +1624,11 @@ impl Viewer {
             })))
             .child(Switch::new("sw-models").label(t!("sw-models")).checked(so.models).small().on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.sopts.models = *v;
+                this.rebuild_scene();
+                cx.notify();
+            })))
+            .child(Switch::new("sw-dnp").label(t!("sw-dnp")).checked(so.dnp).small().tooltip(t!("sw-dnp-tip")).on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.sopts.dnp = *v;
                 this.rebuild_scene();
                 cx.notify();
             })))

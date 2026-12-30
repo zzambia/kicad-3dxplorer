@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-30
+
+### Added
+- Parts marked "do not populate" (DNP) are left off the board, as it is
+  built: no body, no stand-in, no solder; their holes and pads stay bare.
+  **View → Not-fitted parts (DNP)** shows them anyway, fitted and soldered
+  like the rest (`--dnp` starts with it on). The component list tags them
+  "DNP".
+
 ## 0.8.0 — 2026-12-30
 
 ### Added

@@ -19,6 +19,9 @@ pub struct SceneOptions {
     pub silk: Option<[f32; 3]>,
     /// Solder joints on the pads of fitted components.
     pub solder: bool,
+    /// Also show parts marked "do not populate" (with their solder), as if
+    /// they were fitted. Off: they are left off the board, as built.
+    pub dnp: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,7 +375,7 @@ fn solder_outline(pad: &crate::pcb::Pad) -> Option<Vec<P>> {
 /// pin on the soldered side, plus a thin one on the component side.
 fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
     let lib = fp.lib.to_ascii_lowercase();
-    if fp.board_only || fp.dnp || ["mountinghole", "fiducial", "nettie", "logo"].iter().any(|k| lib.contains(k)) {
+    if fp.board_only || ["mountinghole", "fiducial", "nettie", "logo"].iter().any(|k| lib.contains(k)) {
         return;
     }
     // Just off the copper, so the rim does not flicker against the board.
@@ -533,7 +536,9 @@ pub fn build(
     }
     for (i, fp) in board.footprints.iter().enumerate() {
         let obj = i as u32 + 1;
-        let kind_on = if fp.through_hole { opts.tht } else { opts.smd };
+        // "Do not populate": not on the board unless asked for.
+        let fitted = !fp.dnp || opts.dnp;
+        let kind_on = fitted && if fp.through_hole { opts.tht } else { opts.smd };
         let mut st = ModelStatus::None;
         let mut drawn = false;
         if !fp.models.is_empty() {
@@ -553,7 +558,7 @@ pub fn build(
                 loaded += 1;
             }
         }
-        if opts.solder {
+        if opts.solder && fitted {
             add_solder(&mut tris, fp, obj, t);
         }
         if !drawn && opts.components && kind_on {
