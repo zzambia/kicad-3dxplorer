@@ -128,6 +128,8 @@ sw-gpu = Desenhar com a placa gráfica
 sw-gpu-tip = Desenhar a vista 3D com a placa gráfica (GPU) em vez do processador: muito mais rápido em placas grandes
 sw-real = Aspeto realista
 sw-real-tip = Iluminação em cada píxel, metal e solda brilhantes que refletem um estúdio, e sombras (só placa gráfica)
+sw-pt = Path tracing (vista parada)
+sw-pt-tip = Quando a vista para, refina-se numa imagem por path tracing: luz a refletir entre componentes, reflexos reais e sombras suaves (placa gráfica)
 notice-gpu-failed = Placa gráfica indisponível: a vista 3D é desenhada pelo processador
 info-title = Título
 info-size = Dimensões
@@ -174,6 +176,7 @@ status-selected = Selecionado: { $reference } ({ $value })
 status-idle = Clique num componente para ver os detalhes · arraste para aqui um ficheiro .kicad_pcb ou .kicad_pro
 status-view = Vista: guinada { $yaw }°, inclinação { $pitch }°, distância { $dist } mm
 status-stats = { $tris } triângulos · { $ms } ms
+status-pt = Path tracing: { $n } amostras
 
 ## Janelas de ficheiros
 

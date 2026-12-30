@@ -39,6 +39,10 @@ export pictures or an A4 drawing sheet with a title block.
 - **Realistic look** (optional, graphics card): lighting at every pixel,
   shiny metal and solder reflecting a studio, glossy solder mask, and soft
   shadows.
+- **Path tracing** (optional, with the realistic look): when the view is
+  still it refines into a path-traced picture (bounced light, true
+  reflections, soft shadows), on the graphics card, with a compressed wide
+  BVH built by [obvhs](https://crates.io/crates/obvhs).
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline, and solder joints on the pads of fitted parts
   (concave fillets up each part's leads and end caps, fillets round
@@ -120,6 +124,7 @@ option takes a board, `-` means the example board.
 | `--no-solder` | Start without solder joints on the pads |
 | `--dnp` | Also show parts marked "do not populate", fitted and soldered |
 | `--realistic` | Start with the realistic look (graphics card; with `--export --gpu` too) |
+| `--pathtrace [samples]` | Start with path tracing; with `--export`, save a path-traced picture of that many samples (default 128) |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |
@@ -159,6 +164,8 @@ on Windows.
 | `src/smooth.rs` | Corner normals for smooth shading of curved surfaces |
 | `src/cluster.rs` | Groups of triangles with bounding boxes for culling, and simplified copies |
 | `src/gpu.rs`, `src/gpu.hlsl` | Direct3D 11 renderer and its shaders (Windows) |
+| `src/gpu_pt.hlsl` | Path tracer (Direct3D 11 compute shader, CWBVH traversal adapted from Tray Racing) |
+| `licenses/` | Licences of code adapted from other projects |
 | `src/edges.rs` | Edges for the line drawing styles |
 | `src/texture.rs` | Silkscreen, mask and copper textures with levels of detail |
 | `src/overlay.rs` | Measurements drawn over the 3D view |
@@ -233,6 +240,7 @@ Technologies or KiCad.
 - [flate2](https://crates.io/crates/flate2): packing the example board into the program
 - [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
 - [rayon](https://crates.io/crates/rayon): worker thread pool for the processor renderer
+- [obvhs](https://crates.io/crates/obvhs), [glam](https://crates.io/crates/glam): the compressed wide BVH the path tracer traverses on the graphics card; the traversal shader is adapted from [Tray Racing](https://github.com/DGriffin91/tray_racing) (MIT/Apache-2.0, `licenses/tray_racing-LICENSE-MIT.txt`)
 - [windows](https://crates.io/crates/windows): Direct3D 11 for the graphics card renderer
 - [windows-sys](https://crates.io/crates/windows-sys), [raw-window-handle](https://crates.io/crates/raw-window-handle): native dialogs
 - [winresource](https://crates.io/crates/winresource): icon in the Windows `.exe`

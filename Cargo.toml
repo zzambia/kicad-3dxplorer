@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
@@ -13,10 +13,12 @@ path = "src/main.rs"
 # Unpacks the example board built into the program (see build.rs).
 flate2 = "1.2"
 fluent-bundle = "0.16"
+glam = "0.34"
 # GPUI-Kit: GPUI + GPUI Component + icons. `test-support` enables capturing
 # the window picture, used by the --screenshot option.
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+obvhs = { version = "0.4", features = ["parallel"] }
 raw-window-handle = "0.6"
 rayon = "1.12.0"
 sys-locale = "0.3"

@@ -25,6 +25,30 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-30
+
+### Added
+- **Path tracing** (View → Path tracing (when still), with the realistic
+  look, graphics card only; `--pathtrace`): when the view stops moving it is
+  refined into a path-traced picture, with light bouncing between parts
+  (up to 4 bounces), true reflections in solder and metal, and soft shadows
+  from the key light, adding samples until 256 are averaged; the status bar
+  shows the count. Moving the board shows the quick realistic raster again.
+  "Save picture" refines the saved picture to the full count.
+  - The acceleration structure is a compressed 8-wide BVH (CWBVH) built with
+    the [obvhs](https://crates.io/crates/obvhs) library; the GPU traversal
+    is adapted from the [Tray Racing](https://github.com/DGriffin91/tray_racing)
+    benchmark (MIT/Apache-2.0). Tracing runs in a Direct3D 11 compute
+    shader, so it works on any DirectX 11 graphics card, including Adreno.
+  - Board holes, hidden parts and see-through parts are respected; object
+    ids and depth (picking, measurements) still come from the raster.
+  - If the path tracer cannot start, the realistic raster is shown instead.
+- `--export --pathtrace [samples]` saves a path-traced picture.
+
+### Not included
+- A denoiser: Intel Open Image Denoise has no Windows ARM64 build, so
+  pictures are cleaned by averaging samples instead.
+
 ## 0.10.0 — 2026-12-30
 
 ### Added

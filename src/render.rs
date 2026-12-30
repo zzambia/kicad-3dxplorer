@@ -193,11 +193,14 @@ pub struct RenderOptions {
     /// Realistic look (graphics card only): lighting at each pixel, metal and
     /// plastic materials, studio reflections and shadows.
     pub realistic: bool,
+    /// With the realistic look: path-trace the picture, adding samples to the
+    /// previous ones while nothing changes (graphics card only).
+    pub path_trace: bool,
 }
 
 impl RenderOptions {
     pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
-        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false, realistic: false }
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false, realistic: false, path_trace: false }
     }
 }
 
@@ -220,6 +223,8 @@ pub struct Frame {
 pub struct RenderStats {
     /// Drawn by the graphics card (gpu.rs) rather than by this file.
     pub gpu: bool,
+    /// Path-traced samples averaged in this picture (0: not path-traced).
+    pub pt_samples: u32,
     pub threads: usize,
     pub bands: usize,
     /// Triangles in the scene, and pieces that reached the raster stage.

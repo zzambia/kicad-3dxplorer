@@ -128,6 +128,8 @@ sw-gpu = Dessiner avec la carte graphique
 sw-gpu-tip = Dessiner la vue 3D avec la carte graphique (GPU) plutôt qu'avec le processeur : bien plus rapide sur les grandes cartes
 sw-real = Rendu réaliste
 sw-real-tip = Éclairage à chaque pixel, métal et soudure brillants reflétant un studio, et ombres (carte graphique uniquement)
+sw-pt = Lancer de chemins (vue immobile)
+sw-pt-tip = Quand la vue s'arrête, elle s'affine en image calculée par lancer de chemins : lumière rebondissant entre les composants, vrais reflets et ombres douces (carte graphique)
 notice-gpu-failed = Carte graphique indisponible : la vue 3D est dessinée par le processeur
 info-title = Titre
 info-size = Dimensions
@@ -174,6 +176,7 @@ status-selected = Sélection : { $reference } ({ $value })
 status-idle = Cliquez sur un composant pour voir ses détails · déposez ici un fichier .kicad_pcb ou .kicad_pro
 status-view = Vue : lacet { $yaw }°, inclinaison { $pitch }°, distance { $dist } mm
 status-stats = { $tris } triangles · { $ms } ms
+status-pt = Lancer de chemins : { $n } échantillons
 
 ## Boîtes de dialogue
 

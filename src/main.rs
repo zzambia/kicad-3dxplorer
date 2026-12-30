@@ -176,6 +176,8 @@ struct RenderKey {
     gpu: bool,
     /// Realistic look.
     realistic: bool,
+    /// Path-tracing round: a new number asks for more samples on the same view.
+    pt: u32,
 }
 
 #[derive(Default)]
@@ -201,6 +203,9 @@ struct ViewState {
     spare: Option<render::Frame>,
     /// The picture on screen matches the current camera and settings.
     current: bool,
+    /// Path tracing: rounds asked for so far, and samples in the picture shown.
+    pt_round: u32,
+    pt_samples: u32,
 }
 
 /// Where one window frame's time went (filled while drawing, read by `--profile`).
@@ -356,6 +361,8 @@ struct Viewer {
     gpu: bool,
     /// Realistic look on the graphics card (lighting at each pixel, reflections, shadows).
     realistic: bool,
+    /// With the realistic look, path-trace the view while it is still.
+    pathtrace: bool,
     /// The graphics card failed and the user has been told.
     gpu_failed: bool,
 }
@@ -364,6 +371,8 @@ struct Viewer {
 const LIST_MIN_H: f32 = 220.0;
 /// Height of one row of the component list (all rows are the same height).
 const COMP_ROW_H: f32 = 30.0;
+/// Path-traced samples averaged before the window stops refining a still view.
+const PT_TARGET: u32 = 256;
 
 /// Which part of a board face needs a sharper texture, and how sharp.
 #[derive(Clone, Copy, Debug)]
@@ -430,7 +439,8 @@ impl Viewer {
             ref_w: 52.0,
             comp_scroll: UniformListScrollHandle::new(),
             gpu: cfg!(windows) && !std::env::args().any(|a| a == "--cpu"),
-            realistic: std::env::args().any(|a| a == "--realistic"),
+            realistic: std::env::args().any(|a| a == "--realistic" || a == "--pathtrace"),
+            pathtrace: std::env::args().any(|a| a == "--pathtrace"),
             gpu_failed: false,
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
@@ -1073,12 +1083,27 @@ impl Viewer {
         // With the realistic look on, the saved picture has it too (it needs
         // the graphics card; without one the usual look is saved).
         opts.realistic = self.gpu && self.realistic;
+        // Path tracing on: the saved picture is refined to the full sample count.
+        opts.path_trace = opts.realistic && self.pathtrace;
         let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
         let marks = OverlayData { measures: self.measures.clone(), ..Default::default() };
         let task = cx.background_executor().spawn(async move {
             let (path, kind) = dialogs::save_image(owner, dir.as_deref(), &name)?;
             #[cfg(windows)]
-            let gpu_frame = if opts.realistic { gpu::render(&scene, &details, &cam, w, h, &opts, None).ok() } else { None };
+            let gpu_frame = if opts.realistic {
+                let start = Instant::now();
+                let mut frame = gpu::render(&scene, &details, &cam, w, h, &opts, None).ok();
+                while opts.path_trace && start.elapsed() < Duration::from_secs(120) {
+                    let n = frame.as_ref().map(|f| f.stats.pt_samples).unwrap_or(0);
+                    if n == 0 || n >= PT_TARGET {
+                        break;
+                    }
+                    frame = gpu::render(&scene, &details, &cam, w, h, &opts, frame.take()).ok();
+                }
+                frame
+            } else {
+                None
+            };
             #[cfg(not(windows))]
             let gpu_frame: Option<render::Frame> = None;
             let mut frame = gpu_frame.unwrap_or_else(|| render::render(&scene, &details, &cam, w, h, &opts));
@@ -1696,6 +1721,18 @@ impl Viewer {
                             cx.notify();
                         })),
                 )
+                .child(
+                    Switch::new("sw-pt")
+                        .label(t!("sw-pt"))
+                        .checked(self.pathtrace && self.realistic && self.gpu)
+                        .disabled(!(self.gpu && self.realistic))
+                        .small()
+                        .tooltip(t!("sw-pt-tip"))
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.pathtrace = *v;
+                            cx.notify();
+                        })),
+                )
             });
 
         let mut swatches = h_flex().gap_1p5().flex_wrap();
@@ -2099,6 +2136,9 @@ impl Render for Viewer {
         }
         let use_gpu = self.gpu;
         let realistic = self.gpu && self.realistic;
+        // Path tracing only while the view is still (quality 2); moving uses
+        // the quick rasterised realistic look.
+        let pt_on = realistic && self.pathtrace && ss > 1;
 
         let weak = cx.entity().downgrade();
         let viewport = canvas(
@@ -2106,7 +2146,7 @@ impl Render for Viewer {
                 let scale = window.scale_factor();
                 let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
                 let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
-                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu, realistic };
+                let mut key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu, realistic, pt: 0 };
                 let mut guard = state.borrow_mut();
                 let st = &mut *guard;
                 st.bounds = Some(bounds);
@@ -2130,6 +2170,15 @@ impl Render for Viewer {
                     }
                     st.key = Some(k);
                     fresh = true;
+                    // Path tracing: while the view stays the same, ask for more
+                    // samples until the picture is clean.
+                    st.pt_samples = st.frame.as_ref().map(|f| f.stats.pt_samples).unwrap_or(0);
+                    if pt_on && k.pt == st.pt_round && st.pt_samples > 0 && st.pt_samples < PT_TARGET {
+                        st.pt_round += 1;
+                    }
+                }
+                if pt_on {
+                    key.pt = st.pt_round;
                 }
 
                 // The 3D picture is drawn on a worker thread, so the window
@@ -2144,6 +2193,7 @@ impl Render for Viewer {
                     let job = cx.background_spawn(async move {
                         let mut opts = screen_options(style, dark, ss, scale);
                         opts.realistic = realistic;
+                        opts.path_trace = pt_on;
                         opts.highlight = highlight;
                         opts.axes = axes;
                         opts.opacity = Some(opacity);
@@ -2262,6 +2312,7 @@ impl Render for Viewer {
             .on_scroll(cx.listener(Self::on_scroll));
 
         let last_ms = self.view.borrow().last_ms;
+        let pt_samples = self.view.borrow().pt_samples;
         let drawn_by = self.view.borrow().frame.as_ref().map(|f| if f.stats.gpu { "GPU" } else { "CPU" }).unwrap_or("");
         let tris = self.info.as_ref().map(|i| i.triangles).unwrap_or(0);
         let sel_text = self
@@ -2283,6 +2334,7 @@ impl Render for Viewer {
             .when_some(notice, |el, n| el.child(div().text_color(theme.success).child(n)))
             .child(t!("status-view", yaw = format!("{:.0}", self.cam.yaw.rem_euclid(360.0)), pitch = format!("{:.0}", self.cam.pitch), dist = format!("{:.0}", self.cam.dist)))
             .child(t!("status-stats", tris = tris, ms = format!("{last_ms:.0}")))
+            .when(pt_samples > 0, |el| el.child(t!("status-pt", n = pt_samples)))
             .child(div().text_color(theme.primary).child(drawn_by));
 
         v_flex()
@@ -2559,8 +2611,37 @@ fn export(argv: &[String]) -> bool {
     opts.realistic = argv.iter().any(|a| a == "--realistic");
     opts.opacity = Some(v.opacity.clone());
     // `--gpu`: draw it with the graphics card instead (for comparing the two).
+    // `--pathtrace [samples]`: the path-traced realistic look (graphics card),
+    // drawn until that many samples are averaged (default 128).
+    let pt_target = argv.iter().position(|a| a == "--pathtrace").map(|i| argv.get(i + 1).and_then(|n| n.parse::<u32>().ok()).unwrap_or(128));
+    if pt_target.is_some() {
+        opts.realistic = true;
+        opts.path_trace = true;
+    }
     #[cfg(windows)]
-    let gpu_frame = if argv.iter().any(|a| a == "--gpu") {
+    let gpu_frame = if let Some(target) = pt_target {
+        let t = Instant::now();
+        let mut frame = None;
+        while t.elapsed().as_secs() < 300 {
+            match gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, frame.take()) {
+                Ok(f) => {
+                    let n = f.stats.pt_samples;
+                    frame = Some(f);
+                    if n == 0 || n >= target {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    break;
+                }
+            }
+        }
+        if let Some(f) = &frame {
+            println!("path traced: {} samples in {:.1} s", f.stats.pt_samples, t.elapsed().as_secs_f32());
+        }
+        frame
+    } else if argv.iter().any(|a| a == "--gpu") {
         gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, None).map_err(|e| eprintln!("{e}")).ok()
     } else {
         None

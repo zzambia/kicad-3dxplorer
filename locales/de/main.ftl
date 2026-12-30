@@ -128,6 +128,8 @@ sw-gpu = Mit der Grafikkarte zeichnen
 sw-gpu-tip = Die 3D-Ansicht mit der Grafikkarte (GPU) statt mit dem Prozessor zeichnen: bei großen Platinen viel schneller
 sw-real = Realistische Darstellung
 sw-real-tip = Beleuchtung je Pixel, glänzendes Metall und Lot, die ein Studio spiegeln, und Schatten (nur Grafikkarte)
+sw-pt = Pfadverfolgung (bei Stillstand)
+sw-pt-tip = Steht die Ansicht still, wird sie zu einem pfadverfolgten Bild verfeinert: Licht, das zwischen Bauteilen springt, echte Spiegelungen und weiche Schatten (Grafikkarte)
 notice-gpu-failed = Grafikkarte nicht verfügbar: die 3D-Ansicht wird vom Prozessor gezeichnet
 info-title = Titel
 info-size = Abmessungen
@@ -174,6 +176,7 @@ status-selected = Ausgewählt: { $reference } ({ $value })
 status-idle = Bauteil anklicken für Details · .kicad_pcb- oder .kicad_pro-Datei hierher ziehen
 status-view = Ansicht: Gieren { $yaw }°, Neigung { $pitch }°, Abstand { $dist } mm
 status-stats = { $tris } Dreiecke · { $ms } ms
+status-pt = Pfadverfolgung: { $n } Samples
 
 ## Dateidialoge
 

@@ -24,6 +24,8 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
 
 const HLSL: &str = include_str!("gpu.hlsl");
+/// The path tracer, compiled together with gpu.hlsl.
+const PT_HLSL: &str = include_str!("gpu_pt.hlsl");
 
 type R<T> = Result<T, String>;
 
@@ -56,7 +58,52 @@ struct FrameCb {
     sh_u: [f32; 4],
     sh_f: [f32; 4],
     sh_c: [f32; 4],
+    pt0: [u32; 4],
 }
+
+/// The path tracer's shaders (compiled the first time it is used).
+struct PtShaders {
+    trace: ID3D11ComputeShader,
+    resolve: ID3D11PixelShader,
+}
+
+/// The scene's acceleration structure for path tracing: a compressed wide
+/// BVH built by obvhs, its triangles in BVH order (compressed), and the
+/// original triangle of each.
+struct PtScene {
+    scene: Arc<Scene>,
+    nodes: ID3D11ShaderResourceView,
+    tris: ID3D11ShaderResourceView,
+    prims: ID3D11ShaderResourceView,
+}
+
+/// What a path-traced picture depends on: while it stays the same, samples
+/// keep adding up.
+#[derive(Clone, Copy, PartialEq)]
+struct PtKey {
+    scene: usize,
+    cam: crate::render::Camera,
+    w: usize,
+    h: usize,
+    opacity: usize,
+    highlight: Option<u32>,
+    style: u32,
+    bg: [u32; 6],
+}
+
+struct PtAccum {
+    w: u32,
+    h: u32,
+    uav: ID3D11UnorderedAccessView,
+    srv: ID3D11ShaderResourceView,
+    key: Option<PtKey>,
+    samples: u32,
+    /// Samples per picture, adjusted to keep each picture near 70 ms.
+    per_call: u32,
+}
+
+/// Bounces per path.
+const PT_BOUNCES: u32 = 4;
 
 /// Side of the square shadow map of the realistic look, in texels.
 const SHADOW_SIZE: u32 = 4096;
@@ -190,6 +237,9 @@ struct Gpu {
     targets: Vec<Targets>,
     outputs: Vec<Outputs>,
     shadow: Option<ShadowMap>,
+    pt_shaders: Option<Result<PtShaders, String>>,
+    pt_scene: Option<PtScene>,
+    pt_accum: Option<PtAccum>,
 }
 
 // Direct3D 11 devices may be used from any thread; the context is only ever
@@ -248,14 +298,18 @@ pub fn render(scene: &Arc<Scene>, details: &[Option<Arc<Detail>>], cam: &Camera,
 }
 
 fn compile(entry: &str, target: &str) -> R<Vec<u8>> {
+    compile_src(HLSL, entry, target)
+}
+
+fn compile_src(src: &str, entry: &str, target: &str) -> R<Vec<u8>> {
     let entry_c = std::ffi::CString::new(entry).map_err(|e| e.to_string())?;
     let target_c = std::ffi::CString::new(target).map_err(|e| e.to_string())?;
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     let r = unsafe {
         D3DCompile(
-            HLSL.as_ptr() as *const _,
-            HLSL.len(),
+            src.as_ptr() as *const _,
+            src.len(),
             PCSTR(c"gpu.hlsl".as_ptr() as *const u8),
             None,
             None::<&ID3DInclude>,
@@ -373,6 +427,50 @@ fn depth_target(device: &ID3D11Device, w: u32, h: u32) -> R<ID3D11DepthStencilVi
     let mut dsv = None;
     unsafe { device.CreateDepthStencilView(&tex, None, Some(&mut dsv)) }.map_err(err)?;
     dsv.ok_or_else(|| "no view".into())
+}
+
+/// The obvhs CWBVH of a scene, uploaded: nodes, compressed triangles in BVH
+/// order, and the original triangle index of each.
+fn build_pt_scene(device: &ID3D11Device, scene: &Arc<Scene>) -> R<PtScene> {
+    use glam::Vec3A;
+    use obvhs::{cwbvh::builder::build_cwbvh_from_tris, rt_triangle::RtCompressedTriangle, triangle::Triangle, BvhBuildParams};
+    let v = |p: crate::render::V3| Vec3A::new(p.x, p.y, p.z);
+    let tris: Vec<Triangle> = scene.tris.iter().map(|t| Triangle { v0: v(t.p[0]), v1: v(t.p[1]), v2: v(t.p[2]) }).collect();
+    if tris.is_empty() {
+        return Err("empty scene".into());
+    }
+    let mut build_time = std::time::Duration::ZERO;
+    let bvh = build_cwbvh_from_tris(&tris, BvhBuildParams::fast_build(), &mut build_time);
+    let packed: Vec<RtCompressedTriangle> = bvh.primitive_indices.iter().map(|&i| RtCompressedTriangle::from(&tris[i as usize])).collect();
+    Ok(PtScene {
+        scene: scene.clone(),
+        nodes: structured(device, &bvh.nodes)?,
+        tris: structured(device, &packed)?,
+        prims: structured(device, &bvh.primitive_indices)?,
+    })
+}
+
+/// A float picture the path tracer adds samples into.
+fn pt_accum(device: &ID3D11Device, w: u32, h: u32) -> R<PtAccum> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(err)?;
+    let tex = tex.ok_or("no texture")?;
+    let (mut uav, mut srv) = (None, None);
+    unsafe { device.CreateUnorderedAccessView(&tex, None, Some(&mut uav)) }.map_err(err)?;
+    unsafe { device.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.map_err(err)?;
+    Ok(PtAccum { w, h, uav: uav.ok_or("no view")?, srv: srv.ok_or("no view")?, key: None, samples: 0, per_call: 2 })
 }
 
 /// A depth texture the shaders can also read (the realistic look's shadow map).
@@ -601,6 +699,9 @@ impl Gpu {
             targets: Vec::new(),
             outputs: Vec::new(),
             shadow: None,
+            pt_shaders: None,
+            pt_scene: None,
+            pt_accum: None,
             device,
             ctx,
         })
@@ -732,6 +833,39 @@ impl Gpu {
         Ok(self.outputs.len() - 1)
     }
 
+    /// Everything the path tracer needs for this scene and picture size; an
+    /// error only turns path tracing off (the picture is then rasterised).
+    fn prepare_pt(&mut self, scene: &Arc<Scene>, w: u32, h: u32) -> R<()> {
+        if self.pt_shaders.is_none() {
+            let src = format!("{HLSL}\n{PT_HLSL}");
+            let made = (|| -> R<PtShaders> {
+                let cs = compile_src(&src, "cs_trace", "cs_5_0")?;
+                let ps = compile_src(&src, "ps_pt_resolve", "ps_5_0")?;
+                let (mut trace, mut resolve) = (None, None);
+                unsafe {
+                    self.device.CreateComputeShader(&cs, None::<&ID3D11ClassLinkage>, Some(&mut trace)).map_err(err)?;
+                    self.device.CreatePixelShader(&ps, None::<&ID3D11ClassLinkage>, Some(&mut resolve)).map_err(err)?;
+                }
+                Ok(PtShaders { trace: trace.ok_or("no shader")?, resolve: resolve.ok_or("no shader")? })
+            })();
+            if let Err(e) = &made {
+                eprintln!("path tracing unavailable: {e}");
+            }
+            self.pt_shaders = Some(made);
+        }
+        if let Some(Err(e)) = &self.pt_shaders {
+            return Err(e.clone());
+        }
+        if !self.pt_scene.as_ref().map(|p| Arc::ptr_eq(&p.scene, scene)).unwrap_or(false) {
+            self.pt_scene = None;
+            self.pt_scene = Some(build_pt_scene(&self.device, scene)?);
+        }
+        if !self.pt_accum.as_ref().map(|a| a.w == w && a.h == h).unwrap_or(false) {
+            self.pt_accum = Some(pt_accum(&self.device, w, h)?);
+        }
+        Ok(())
+    }
+
     fn alphas_srv(&mut self, opacity: &Option<Arc<Vec<f32>>>) -> R<(ID3D11ShaderResourceView, u32)> {
         let Some(o) = opacity else { return Ok((self.empty_alphas.clone(), 0)) };
         if o.is_empty() {
@@ -753,7 +887,17 @@ impl Gpu {
         let ms = |t: Instant| t.elapsed().as_secs_f32() * 1000.0;
         let mut stats = RenderStats { tris_in: scene.tris.len(), tris_kept: scene.tris.len(), gpu: true, ..Default::default() };
         let (w, h) = (w.max(1), h.max(1));
-        let ss = opts.supersample.clamp(1, 4);
+        let realistic_style = matches!(opts.style, RenderStyle::Solid | RenderStyle::SolidEdges);
+        // Path tracing (realistic look, still view) averages its own jittered
+        // samples, so the raster underneath (ids, depth) needs no supersampling.
+        let mut path_trace = opts.realistic && opts.path_trace && realistic_style;
+        if path_trace {
+            if let Err(e) = self.prepare_pt(scene, w.max(1) as u32, h.max(1) as u32) {
+                eprintln!("{e}");
+                path_trace = false;
+            }
+        }
+        let ss = if path_trace { 1 } else { opts.supersample.clamp(1, 4) };
         let (rw, rh) = ((w * ss) as u32, (h * ss) as u32);
         if rw > 16384 || rh > 16384 {
             return Err("picture too large for the graphics card".into());
@@ -849,13 +993,14 @@ impl Gpu {
             && opts.opacity.as_ref().map(|o| o.iter().any(|&a| a > 0.005 && a < 0.995)).unwrap_or(false);
 
         let t = Instant::now();
+        let mut pt_update: Option<(PtKey, u32)> = None;
         let sb = self.scene.as_ref().ok_or("no scene")?;
         let tg = &self.targets[ti];
         let out = &self.outputs[oi];
         let ctx = &self.ctx;
         let sh = &self.shaders;
         let stt = &self.states;
-        let none_srv: [Option<ID3D11ShaderResourceView>; 14] = Default::default();
+        let none_srv: [Option<ID3D11ShaderResourceView>; 18] = Default::default();
         let set_cb = |cbd: &FrameCb| -> R<()> {
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
@@ -945,6 +1090,55 @@ impl Gpu {
                 (&tg.color, &tg.ids)
             };
 
+            // 3b. Path tracing: more samples added into the running average,
+            //     which then replaces the colour (ids and depth stay rasterised).
+            if let (true, Some(Ok(pts)), Some(ps), Some(acc)) = (path_trace, &self.pt_shaders, &self.pt_scene, &self.pt_accum) {
+                let key = PtKey {
+                    scene: Arc::as_ptr(scene) as usize,
+                    cam: *cam,
+                    w,
+                    h,
+                    opacity: opts.opacity.as_ref().map(|o| Arc::as_ptr(o) as usize).unwrap_or(0),
+                    highlight: opts.highlight,
+                    style,
+                    bg: [opts.bg_top[0].to_bits(), opts.bg_top[1].to_bits(), opts.bg_top[2].to_bits(), opts.bg_bottom[0].to_bits(), opts.bg_bottom[1].to_bits(), opts.bg_bottom[2].to_bits()],
+                };
+                let fresh = acc.key != Some(key);
+                if fresh {
+                    ctx.ClearUnorderedAccessViewFloat(&acc.uav, &[0.0; 4]);
+                }
+                let base = if fresh { 0 } else { acc.samples };
+                let passes = acc.per_call.clamp(1, 32);
+                ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+                ctx.CSSetSamplers(0, Some(&[Some(stt.sampler.clone())]));
+                ctx.CSSetShaderResources(0, Some(&[Some(sb.verts.clone()), Some(sb.tris.clone()), Some(alpha_srv.clone())]));
+                ctx.CSSetShaderResources(4, Some(&[tex_srvs(0), tex_srvs(1)]));
+                ctx.CSSetShaderResources(14, Some(&[Some(ps.nodes.clone()), Some(ps.tris.clone()), Some(ps.prims.clone())]));
+                let uav = Some(acc.uav.clone());
+                ctx.CSSetUnorderedAccessViews(0, 1, Some(&uav), None);
+                ctx.CSSetShader(&pts.trace, None);
+                for pass in 0..passes {
+                    cbd.pt0 = [base + pass + 1, 1, PT_BOUNCES, 0];
+                    set_cb(&cbd)?;
+                    ctx.Dispatch((w as u32).div_ceil(8), (h as u32).div_ceil(8), 1);
+                }
+                let none_uav: Option<ID3D11UnorderedAccessView> = None;
+                ctx.CSSetUnorderedAccessViews(0, 1, Some(&none_uav), None);
+                ctx.CSSetShaderResources(0, Some(&none_srv));
+                ctx.CSSetShader(None::<&ID3D11ComputeShader>, None);
+                stats.pt_samples = base + passes;
+                pt_update = Some((key, base + passes));
+
+                ctx.OMSetRenderTargets(Some(&[Some(cur_color.rtv.clone())]), None::<&ID3D11DepthStencilView>);
+                ctx.OMSetDepthStencilState(&stt.depth_off, 0);
+                ctx.OMSetBlendState(&stt.opaque, None, 0xffff_ffff);
+                ctx.PSSetShaderResources(17, Some(&[Some(acc.srv.clone())]));
+                ctx.VSSetShader(&sh.vs_full, None);
+                ctx.PSSetShader(&pts.resolve, None);
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(17, Some(&[None]));
+            }
+
             // 4. Edge lines, hidden behind surfaces except in wireframe.
             if let (true, Some((edges, n))) = (lines, &sb.edges) {
                 ctx.OMSetRenderTargets(Some(&[Some(cur_color.rtv.clone())]), None::<&ID3D11DepthStencilView>);
@@ -981,6 +1175,7 @@ impl Gpu {
         if let (Some(key), Some(sm)) = (shadow_key, self.shadow.as_mut()) {
             sm.key = Some(key);
         }
+        let pt_t = t;
 
         // Read the picture, ids and depths back.
         let (mut bgra, mut ids, mut depth) = match reuse {
@@ -1013,6 +1208,14 @@ impl Gpu {
         }
         stats.axes_ms = ms(t);
         stats.total_ms = ms(t_start);
+        // Keep each path-traced picture near 70 ms, so the window stays lively.
+        if let (Some((key, samples)), Some(acc)) = (pt_update, self.pt_accum.as_mut()) {
+            let took = ms(pt_t).max(1.0);
+            let scale = (70.0 / took).clamp(0.5, 2.0);
+            acc.per_call = ((acc.per_call as f32 * scale).round() as u32).clamp(1, 32);
+            acc.key = Some(key);
+            acc.samples = samples;
+        }
         Ok(Frame { w, h, bgra, ids, depth, stats })
     }
 }

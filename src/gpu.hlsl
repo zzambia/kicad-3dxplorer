@@ -26,6 +26,7 @@ cbuffer Frame : register(b0) {
     float4 sh_u;         // light's up xyz, shadow map texel size (0..1)
     float4 sh_f;         // light's forward (into the scene) xyz, 1 / (2 half extent)
     float4 sh_c;         // scene centre xyz, studio side (+1 above, -1 below)
+    uint4 pt0;           // path tracing: seed, samples in this pass, bounces
 };
 
 static const float SOLID = 0.995;
