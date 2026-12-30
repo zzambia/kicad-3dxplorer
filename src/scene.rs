@@ -315,12 +315,12 @@ const SOLDER_SHINE: f32 = 0.7;
 /// Rings from a pad's outline towards a target, as solder surfaces:
 /// `ring(a)` gives the outline point i moved a fraction a of the way, and
 /// `height(a)` the height there. The last ring is closed with a cap.
-fn solder_rings(out: &mut Vec<Tri>, outline: &[P], target: &dyn Fn(usize, f64) -> P, height: &dyn Fn(f64) -> f64, rings: usize, z0: f64, up: f64, obj: u32) {
+fn solder_rings(out: &mut Vec<Tri>, outline: &[P], target: &dyn Fn(usize, f64) -> P, height: &dyn Fn(usize, f64) -> f64, rings: usize, z0: f64, up: f64, obj: u32) {
     let n = outline.len();
     if n < 3 {
         return;
     }
-    let at = |i: usize, a: f64| w3(target(i, a), z0 + up * height(a));
+    let at = |i: usize, a: f64| w3(target(i, a), z0 + up * height(i, a));
     for k in 0..rings {
         let (a0, a1) = (k as f64 / rings as f64, (k + 1) as f64 / rings as f64);
         for i in 0..n {
@@ -370,10 +370,126 @@ fn solder_outline(pad: &crate::pcb::Pad) -> Option<Vec<P>> {
     Some(local.into_iter().map(|p| xf.apply(p)).collect())
 }
 
+/// Where a part's terminal (lead foot, end cap) sits over a pad, from the
+/// low triangles of its 3D model: a rectangle in the pad's own axes and the
+/// terminal's height above the board on a small grid.
+struct Terminal {
+    min: P,
+    max: P,
+    /// Grid over the pad: (x0, y0, cell size x, cell size y, columns, heights).
+    x0: f64,
+    y0: f64,
+    cx: f64,
+    cy: f64,
+    n: usize,
+    h: Vec<f64>,
+    /// Height of the terminal's foot (the flat part resting on the pad).
+    foot: f64,
+}
+
+impl Terminal {
+    fn height_at(&self, q: P) -> f64 {
+        let i = (((q.0 - self.x0) / self.cx) as isize).clamp(0, self.n as isize - 1) as usize;
+        let j = (((q.1 - self.y0) / self.cy) as isize).clamp(0, self.n as isize - 1) as usize;
+        let v = self.h[j * self.n + i];
+        if v > 0.0 {
+            return v;
+        }
+        // Not right there: the nearest covered cell.
+        let mut best = (f64::MAX, 0.0);
+        for jj in 0..self.n {
+            for ii in 0..self.n {
+                let v = self.h[jj * self.n + ii];
+                if v > 0.0 {
+                    let d = (ii as f64 - i as f64).powi(2) + (jj as f64 - j as f64).powi(2);
+                    if d < best.0 {
+                        best = (d, v);
+                    }
+                }
+            }
+        }
+        best.1
+    }
+}
+
+const TERMINAL_GRID: usize = 10;
+
+fn terminal_over(pad: &crate::pcb::Pad, model: &[[V3; 3]], surface: f64, up: f64) -> Option<Terminal> {
+    if model.is_empty() {
+        return None;
+    }
+    let (w, h) = pad.size;
+    let (hw, hh) = (w / 2.0, h / 2.0);
+    let c = pad.pos;
+    let (s, co) = pad.angle.to_radians().sin_cos();
+    // Pad-local coordinates and height above the board's surface.
+    let local = |v: V3| {
+        let (dx, dy) = (v.x as f64 - c.0, -(v.y as f64) - c.1);
+        (dx * co - dy * s, dx * s + dy * co, up * (v.z as f64 - surface))
+    };
+    let n = TERMINAL_GRID;
+    let (cx, cy) = (w / n as f64, h / n as f64);
+    let mut grid = vec![0.0f64; n * n];
+    // Terminals are made of faces about as small as the pad; a body's faces
+    // span far beyond it.
+    let span = w.max(h) * 2.5 + 0.3;
+    for t in model {
+        let p = t.map(local);
+        // Only the low parts (leads, end caps, the underside of bodies).
+        if p.iter().any(|q| q.2 > 1.5 || q.2 < -0.05) {
+            continue;
+        }
+        let (x0, x1) = (p[0].0.min(p[1].0).min(p[2].0), p[0].0.max(p[1].0).max(p[2].0));
+        let (y0, y1) = (p[0].1.min(p[1].1).min(p[2].1), p[0].1.max(p[1].1).max(p[2].1));
+        if x1 < -hw || x0 > hw || y1 < -hh || y0 > hh || x1 - x0 > span || y1 - y0 > span {
+            continue;
+        }
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        let i0 = (((x0 + hw) / cx).floor().max(0.0) as usize).min(n - 1);
+        let i1 = (((x1 + hw) / cx).ceil().max(0.0) as usize).min(n);
+        let j0 = (((y0 + hh) / cy).floor().max(0.0) as usize).min(n - 1);
+        let j1 = (((y1 + hh) / cy).ceil().max(0.0) as usize).min(n);
+        for j in j0..j1 {
+            for i in i0..i1 {
+                let (x, y) = (-hw + (i as f64 + 0.5) * cx, -hh + (j as f64 + 0.5) * cy);
+                let b1 = ((x - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (y - p[0].1)) / area;
+                let b2 = ((p[1].0 - p[0].0) * (y - p[0].1) - (x - p[0].0) * (p[1].1 - p[0].1)) / area;
+                if b1 < -1e-9 || b2 < -1e-9 || b1 + b2 > 1.0 + 1e-9 {
+                    continue;
+                }
+                let z = p[0].2 + b1 * (p[1].2 - p[0].2) + b2 * (p[2].2 - p[0].2);
+                let cell = &mut grid[j * n + i];
+                *cell = cell.max(z.max(0.0) + 1e-6);
+            }
+        }
+    }
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for j in 0..n {
+        for i in 0..n {
+            if grid[j * n + i] > 0.0 {
+                lo = (lo.0.min(-hw + i as f64 * cx), lo.1.min(-hh + j as f64 * cy));
+                hi = (hi.0.max(-hw + (i + 1) as f64 * cx), hi.1.max(-hh + (j + 1) as f64 * cy));
+            }
+        }
+    }
+    if lo.0 > hi.0 {
+        return None;
+    }
+    // The foot: a low share of the covered heights (a gull-wing lead rises
+    // towards the body over the pad's inner end; that is not where solder goes).
+    let mut hs: Vec<f64> = grid.iter().copied().filter(|v| *v > 0.0).collect();
+    hs.sort_by(f64::total_cmp);
+    let foot = hs[(hs.len() * 3 / 10).min(hs.len() - 1)];
+    Some(Terminal { min: lo, max: hi, x0: -hw, y0: -hh, cx, cy, n, h: grid, foot })
+}
+
 /// Solder on a footprint's pads: a low rounded mound on surface-mount pads
 /// that have solder paste, and on through-hole pads a fillet rising to the
 /// pin on the soldered side, plus a thin one on the component side.
-fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
+fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64, model: &[[V3; 3]]) {
     let lib = fp.lib.to_ascii_lowercase();
     if fp.board_only || ["mountinghole", "fiducial", "nettie", "logo"].iter().any(|k| lib.contains(k)) {
         return;
@@ -400,7 +516,36 @@ fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
                     let s = 1.0 - 0.45 * a * a;
                     (c.0 + (p.0 - c.0) * s, c.1 + (p.1 - c.1) * s)
                 };
-                let height = |a: f64| hmax * (a * std::f64::consts::FRAC_PI_2).sin();
+                // A part's terminal over the pad: a concave fillet from the
+                // pad's edge up the side of the terminal, as reflowed solder
+                // wets a lead or an end cap.
+                if let Some(term) = terminal_over(pad, model, if top { thickness } else { 0.0 }, up) {
+                    let (s, co) = pad.angle.to_radians().sin_cos();
+                    let to_local = |p: P| {
+                        let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+                        (dx * co - dy * s, dx * s + dy * co)
+                    };
+                    let to_board = |l: P| (l.0 * co + l.1 * s + c.0, -l.0 * s + l.1 * co + c.1);
+                    let ends: Vec<(P, P, f64)> = outline
+                        .iter()
+                        .map(|&p| {
+                            let l = to_local(p);
+                            let q = (l.0.clamp(term.min.0, term.max.0), l.1.clamp(term.min.1, term.max.1));
+                            // Up most of the terminal's height there, as a wetted fillet does.
+                            let h = (term.height_at(q) * 0.7).min(term.foot * 1.2).clamp(0.03, 0.45);
+                            (l, q, h)
+                        })
+                        .collect();
+                    let target = |i: usize, a: f64| {
+                        let (l, q, _) = ends[i];
+                        to_board((l.0 + (q.0 - l.0) * a, l.1 + (q.1 - l.1) * a))
+                    };
+                    // Concave: flat where it wets the pad, steep against the terminal.
+                    let height = |i: usize, a: f64| ends[i].2 * a.powf(1.8) + 0.012 * (1.0 - a);
+                    solder_rings(out, &outline, &target, &height, 5, z0, up, obj);
+                    continue;
+                }
+                let height = |_: usize, a: f64| hmax * (a * std::f64::consts::FRAC_PI_2).sin();
                 solder_rings(out, &outline, &target, &height, 4, z0, up, obj);
             }
             Some((dw, dh)) => {
@@ -419,11 +564,11 @@ fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
                 // Soldered side (opposite the component): a concave fillet up the pin.
                 let hs = (dw.min(dh) * 0.9).clamp(0.3, 0.9);
                 let (z_sold, up_sold) = if fp.back { (thickness + LIFT, 1.0) } else { (-LIFT, -1.0) };
-                solder_rings(out, &outline, &toward_pin, &|a: f64| hs * a.powf(2.2), 4, z_sold, up_sold, obj);
+                solder_rings(out, &outline, &toward_pin, &|_, a: f64| hs * a.powf(2.2), 4, z_sold, up_sold, obj);
                 // Component side: a thin ring of solder drawn up through the hole.
                 let hc = (small * 0.08).clamp(0.03, 0.12);
                 let (z_comp, up_comp) = if fp.back { (-LIFT, -1.0) } else { (thickness + LIFT, 1.0) };
-                solder_rings(out, &outline, &toward_pin, &|a: f64| hc * a.powf(1.5), 2, z_comp, up_comp, obj);
+                solder_rings(out, &outline, &toward_pin, &|_, a: f64| hc * a.powf(1.5), 2, z_comp, up_comp, obj);
             }
         }
     }
@@ -541,6 +686,7 @@ pub fn build(
         let kind_on = fitted && if fp.through_hole { opts.tht } else { opts.smd };
         let mut st = ModelStatus::None;
         let mut drawn = false;
+        let model_start = tris.len();
         if !fp.models.is_empty() {
             st = ModelStatus::Missing;
             for (m, path) in fp.models.iter().zip(&resolved[i]) {
@@ -559,7 +705,8 @@ pub fn build(
             }
         }
         if opts.solder && fitted {
-            add_solder(&mut tris, fp, obj, t);
+            let model: Vec<[V3; 3]> = tris[model_start..].iter().map(|tr| tr.p).collect();
+            add_solder(&mut tris, fp, obj, t, &model);
         }
         if !drawn && opts.components && kind_on {
             let before = tris.len();

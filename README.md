@@ -38,7 +38,8 @@ export pictures or an A4 drawing sheet with a title block.
   are shaded smoothly.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline, and solder joints on the pads of fitted parts
-  (surface-mount mounds and through-hole fillets; can be turned off).
+  (concave fillets up each part's leads and end caps, fillets round
+  through-hole pins; can be turned off).
 - **Views**: 3D, top, bottom, front, back, left and right presets; perspective
   or parallel projection; axes.
 - **Drawing styles**: solid, solid with edges, hidden line, and wireframe.

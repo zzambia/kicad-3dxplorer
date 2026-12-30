@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-30
+
+### Changed
+- More realistic surface-mount solder joints: where a part's 3D model has a
+  terminal over the pad (a gull-wing lead's foot, a chip's end cap, a QFN
+  pin), the solder forms a concave fillet from the pad's edge up the side of
+  the terminal, about two thirds of the way up the foot, as reflowed solder
+  wets a lead. Pads without a model keep the rounded mound.
+
 ## 0.9.0 — 2026-12-30
 
 ### Added
