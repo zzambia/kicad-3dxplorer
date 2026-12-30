@@ -51,6 +51,22 @@ struct FrameCb {
     bg_top: [f32; 4],
     bg_bottom: [f32; 4],
     counts: [u32; 4],
+    real_light: [f32; 4],
+    sh_r: [f32; 4],
+    sh_u: [f32; 4],
+    sh_f: [f32; 4],
+    sh_c: [f32; 4],
+}
+
+/// Side of the square shadow map of the realistic look, in texels.
+const SHADOW_SIZE: u32 = 4096;
+
+/// The realistic look's shadow map, kept while the scene, the light's side
+/// and the components' opacity stay the same.
+struct ShadowMap {
+    srv: ID3D11ShaderResourceView,
+    dsv: ID3D11DepthStencilView,
+    key: Option<(usize, i32, usize)>,
 }
 
 #[repr(C)]
@@ -96,6 +112,9 @@ struct Shaders {
     ps_downsample: ID3D11PixelShader,
     vs_line: ID3D11VertexShader,
     ps_line: ID3D11PixelShader,
+    vs_shadow: ID3D11VertexShader,
+    ps_surface_real: ID3D11PixelShader,
+    ps_ghost_real: ID3D11PixelShader,
 }
 
 struct States {
@@ -106,6 +125,7 @@ struct States {
     no_colour: ID3D11BlendState,
     alpha: ID3D11BlendState,
     sampler: ID3D11SamplerState,
+    shadow_sampler: ID3D11SamplerState,
 }
 
 /// A texture the shaders read, with the CPU object it came from (kept so the
@@ -169,6 +189,7 @@ struct Gpu {
     empty_alphas: ID3D11ShaderResourceView,
     targets: Vec<Targets>,
     outputs: Vec<Outputs>,
+    shadow: Option<ShadowMap>,
 }
 
 // Direct3D 11 devices may be used from any thread; the context is only ever
@@ -354,6 +375,40 @@ fn depth_target(device: &ID3D11Device, w: u32, h: u32) -> R<ID3D11DepthStencilVi
     dsv.ok_or_else(|| "no view".into())
 }
 
+/// A depth texture the shaders can also read (the realistic look's shadow map).
+fn shadow_map(device: &ID3D11Device, size: u32) -> R<ShadowMap> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: size,
+        Height: size,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R32_TYPELESS,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_DEPTH_STENCIL.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(err)?;
+    let tex = tex.ok_or("no texture")?;
+    let dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
+        Format: DXGI_FORMAT_D32_FLOAT,
+        ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
+        Flags: 0,
+        Anonymous: D3D11_DEPTH_STENCIL_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_DSV { MipSlice: 0 } },
+    };
+    let srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_FLOAT,
+        ViewDimension: D3D_SRV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1 } },
+    };
+    let (mut dsv, mut srv) = (None, None);
+    unsafe { device.CreateDepthStencilView(&tex, Some(&dsv_desc), Some(&mut dsv)) }.map_err(err)?;
+    unsafe { device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv)) }.map_err(err)?;
+    Ok(ShadowMap { srv: srv.ok_or("no view")?, dsv: dsv.ok_or("no view")?, key: None })
+}
+
 fn staging(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT) -> R<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
@@ -431,6 +486,9 @@ impl Gpu {
             ps_downsample: ps("ps_downsample")?,
             vs_line: vs("vs_line")?,
             ps_line: ps("ps_line")?,
+            vs_shadow: vs("vs_shadow")?,
+            ps_surface_real: ps("ps_surface_real")?,
+            ps_ghost_real: ps("ps_ghost_real")?,
         };
 
         let states = unsafe {
@@ -485,6 +543,24 @@ impl Gpu {
                     Some(&mut sampler),
                 )
                 .map_err(err)?;
+            let mut shadow_sampler = None;
+            device
+                .CreateSamplerState(
+                    &D3D11_SAMPLER_DESC {
+                        Filter: D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+                        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                        MipLODBias: 0.0,
+                        MaxAnisotropy: 1,
+                        ComparisonFunc: D3D11_COMPARISON_GREATER_EQUAL,
+                        BorderColor: [0.0; 4],
+                        MinLOD: 0.0,
+                        MaxLOD: 0.0,
+                    },
+                    Some(&mut shadow_sampler),
+                )
+                .map_err(err)?;
             States {
                 raster: raster.ok_or("no state")?,
                 depth_on: ds(true)?,
@@ -493,6 +569,7 @@ impl Gpu {
                 no_colour: bs(blend_desc([(false, 0), (false, all), (false, all)]))?,
                 alpha: bs(blend_desc([(true, all), (false, all), (false, all)]))?,
                 sampler: sampler.ok_or("no sampler")?,
+                shadow_sampler: shadow_sampler.ok_or("no sampler")?,
             }
         };
 
@@ -523,6 +600,7 @@ impl Gpu {
             empty_alphas,
             targets: Vec::new(),
             outputs: Vec::new(),
+            shadow: None,
             device,
             ctx,
         })
@@ -744,6 +822,29 @@ impl Gpu {
             cbd.det_margin[3] = m[1];
             cbd.misc[1] = 1.0;
         }
+        // Realistic look (solid styles): a key light fixed above the board (below
+        // it when looking at the bottom) that casts shadows.
+        let realistic = opts.realistic && matches!(opts.style, RenderStyle::Solid | RenderStyle::SolidEdges);
+        let mut shadow_key = None;
+        if realistic {
+            let side = if b.eye.z >= scene.center.z { 1.0f32 } else { -1.0 };
+            let l = crate::render::v3(-0.35, 0.45, 0.82 * side).norm();
+            let lf = -l;
+            let helper = if lf.x.abs() < 0.9 { crate::render::v3(1.0, 0.0, 0.0) } else { crate::render::v3(0.0, 1.0, 0.0) };
+            let lr = lf.cross(helper).norm();
+            let lu = lr.cross(lf).norm();
+            let ext = scene.radius * 1.3 + 2.0;
+            cbd.real_light = v4(l, 1.0);
+            cbd.sh_r = v4(lr, 1.0 / ext);
+            cbd.sh_u = v4(lu, 1.0 / SHADOW_SIZE as f32);
+            cbd.sh_f = v4(lf, 1.0 / (2.0 * ext));
+            cbd.sh_c = v4(scene.center, side);
+            let alpha_ptr = opts.opacity.as_ref().map(|o| Arc::as_ptr(o) as usize).unwrap_or(0);
+            shadow_key = Some((Arc::as_ptr(scene) as usize, side as i32, alpha_ptr));
+            if self.shadow.is_none() {
+                self.shadow = Some(shadow_map(&self.device, SHADOW_SIZE)?);
+            }
+        }
         let ghosts = opts.style != RenderStyle::Wireframe
             && opts.opacity.as_ref().map(|o| o.iter().any(|&a| a > 0.005 && a < 0.995)).unwrap_or(false);
 
@@ -754,7 +855,7 @@ impl Gpu {
         let ctx = &self.ctx;
         let sh = &self.shaders;
         let stt = &self.states;
-        let none_srv: [Option<ID3D11ShaderResourceView>; 13] = Default::default();
+        let none_srv: [Option<ID3D11ShaderResourceView>; 14] = Default::default();
         let set_cb = |cbd: &FrameCb| -> R<()> {
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             unsafe {
@@ -777,8 +878,26 @@ impl Gpu {
             ctx.PSSetSamplers(0, Some(&[Some(stt.sampler.clone())]));
             ctx.VSSetShaderResources(0, Some(&none_srv));
             ctx.PSSetShaderResources(0, Some(&none_srv));
-            viewport(rw, rh);
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+            // 0. Realistic look: the shadow map, seen from the key light (only
+            //    when the scene, the light's side or the opacity changed).
+            if let (Some(key), Some(sm)) = (shadow_key, &self.shadow) {
+                if sm.key != Some(key) {
+                    viewport(SHADOW_SIZE, SHADOW_SIZE);
+                    ctx.ClearDepthStencilView(&sm.dsv, D3D11_CLEAR_DEPTH.0, 0.0, 0);
+                    ctx.OMSetRenderTargets(None, &sm.dsv);
+                    ctx.OMSetDepthStencilState(&stt.depth_on, 0);
+                    ctx.VSSetShaderResources(0, Some(&[Some(sb.verts.clone()), Some(sb.tris.clone()), Some(alpha_srv.clone())]));
+                    ctx.VSSetShader(&sh.vs_shadow, None);
+                    ctx.PSSetShader(None::<&ID3D11PixelShader>, None);
+                    ctx.Draw(sb.n_tris * 3, 0);
+                    ctx.OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
+                }
+                ctx.PSSetShaderResources(13, Some(&[Some(sm.srv.clone())]));
+                ctx.PSSetSamplers(1, Some(&[Some(stt.shadow_sampler.clone())]));
+            }
+            viewport(rw, rh);
 
             // 1. Background gradient; ids "nothing", depth "nothing".
             ctx.ClearDepthStencilView(&tg.depth, D3D11_CLEAR_DEPTH.0, 0.0, 0);
@@ -796,7 +915,7 @@ impl Gpu {
             ctx.VSSetShaderResources(0, Some(&[Some(sb.verts.clone()), Some(sb.tris.clone()), Some(alpha_srv.clone())]));
             ctx.PSSetShaderResources(4, Some(&[tex_srvs(0), tex_srvs(1), dets[0].as_ref().map(|d| d.0.clone()), dets[1].as_ref().map(|d| d.0.clone())]));
             ctx.VSSetShader(&sh.vs_surface, None);
-            ctx.PSSetShader(&sh.ps_surface, None);
+            ctx.PSSetShader(if realistic { &sh.ps_surface_real } else { &sh.ps_surface }, None);
             ctx.Draw(sb.n_tris * 3, 0);
 
             // 3. See-through parts: nearest one in front of the solid picture,
@@ -809,7 +928,7 @@ impl Gpu {
                 ctx.OMSetRenderTargets(Some(&[Some(tg.gcolor.rtv.clone()), Some(tg.gids.rtv.clone())]), &tg.gdepth);
                 ctx.OMSetBlendState(&stt.opaque, None, 0xffff_ffff);
                 ctx.PSSetShaderResources(8, Some(&[Some(tg.k.srv.clone())]));
-                ctx.PSSetShader(&sh.ps_ghost, None);
+                ctx.PSSetShader(if realistic { &sh.ps_ghost_real } else { &sh.ps_ghost }, None);
                 ctx.Draw(sb.n_tris * 3, 0);
                 cbd.modes[2] = 0;
                 set_cb(&cbd)?;
@@ -853,9 +972,14 @@ impl Gpu {
             ctx.VSSetShaderResources(0, Some(&none_srv));
             ctx.PSSetShaderResources(0, Some(&none_srv));
 
+            ctx.PSSetShaderResources(13, Some(&[None]));
             ctx.CopyResource(&out.staging[0], &out.color.tex);
             ctx.CopyResource(&out.staging[1], &out.ids.tex);
             ctx.CopyResource(&out.staging[2], &out.k.tex);
+        }
+
+        if let (Some(key), Some(sm)) = (shadow_key, self.shadow.as_mut()) {
+            sm.key = Some(key);
         }
 
         // Read the picture, ids and depths back.

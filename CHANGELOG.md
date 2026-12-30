@@ -25,6 +25,21 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-30
+
+### Added
+- **Realistic look** (View → Realistic look, graphics card only, off by
+  default; `--realistic`): lighting worked out at every pixel with
+  physically based materials (GGX highlights, Fresnel), a studio around the
+  board (bright sky, grey horizon, dark floor, two soft boxes and a strip
+  light all round) that metal reflects, and soft shadows from a key light
+  fixed above the board (below it when looking at the bottom), with a
+  filmic tone curve. Solder is mirror-like, leads and tin are brushed
+  metal, gold and plated pads on the board are metal, the solder mask is
+  glossy and the silkscreen and chip bodies are matte. The shadow map is
+  kept while the board and visibility stay the same; a picture costs about
+  3 ms more on the example board. Saved pictures use it too when it is on.
+
 ## 0.9.3 — 2026-12-30
 
 ### Fixed

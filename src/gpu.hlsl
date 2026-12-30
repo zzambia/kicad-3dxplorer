@@ -20,6 +20,12 @@ cbuffer Frame : register(b0) {
     float4 bg_top;
     float4 bg_bottom;
     uint4 counts;        // objects with an opacity
+    // Realistic look.
+    float4 real_light;   // fixed key light (towards the light) xyz, 1 = on
+    float4 sh_r;         // shadow map: light's right xyz, 1 / half extent
+    float4 sh_u;         // light's up xyz, shadow map texel size (0..1)
+    float4 sh_f;         // light's forward (into the scene) xyz, 1 / (2 half extent)
+    float4 sh_c;         // scene centre xyz, studio side (+1 above, -1 below)
 };
 
 static const float SOLID = 0.995;
@@ -43,7 +49,9 @@ Texture2D<float4> src_color : register(t9);
 Texture2D<uint> src_ids : register(t10);
 Texture2D<float4> ghost_color : register(t11);
 Texture2D<uint> ghost_ids : register(t12);
+Texture2D<float> shadow_map : register(t13);
 SamplerState smp : register(s0);
+SamplerComparisonState shadow_smp : register(s1);
 
 float alpha_of(uint obj) {
     if (obj == 0 || obj > counts.x) return 1.0;
@@ -88,6 +96,11 @@ struct SurfOut {
     nointerpolation uint tex : TEXCOORD3;   // texture + 1, 0 = none
     float3 lit : TEXCOORD4;         // shade, spec, paper
     nointerpolation float alpha : TEXCOORD5;
+    // Realistic look: position and normal for lighting at each pixel.
+    float3 wpos : TEXCOORD6;
+    float3 wn : TEXCOORD7;
+    nointerpolation float3 base : COLOR1;   // surface colour (selection tint included)
+    nointerpolation float2 mat : TEXCOORD8; // shine, printing (1)
 };
 
 SurfOut vs_surface(uint vid : SV_VertexID) {
@@ -111,6 +124,15 @@ SurfOut vs_surface(uint vid : SV_VertexID) {
     bool decal = (t.flags & 256) != 0;
     bool hl = modes.x == t.obj && t.obj != 0;
     float3 c = unpack_rgb(t.color);
+    {
+        float3 view0 = -fwd_persp.xyz;
+        float3 n0 = dot(p.n, p.n) > 0.25 ? p.n : t.normal;
+        if (dot(t.normal, view0) < 0) n0 = -n0;
+        o.wpos = p.pos;
+        o.wn = n0;
+        o.base = hl ? float3(c.r * 0.45 + 0.20, c.g * 0.45 + 0.55, c.b * 0.45 + 0.85) : c;
+        o.mat = float2(t.shine, decal ? 1 : 0);
+    }
     if (paper) {
         o.rgb = decal ? float3(0.3, 0.3, 0.3) : (hl ? float3(0.80, 0.90, 1.0) : float3(1, 1, 1));
         o.lit = float3(1, 0, 1);
@@ -186,6 +208,144 @@ SurfTargets ps_ghost(SurfOut i) {
     float ks = solid_k.Load(int3(i.pos.xy, 0));
     if (i.k <= ks) discard;
     SurfTargets o = surface_colour(i);
+    o.color.a = i.alpha;
+    return o;
+}
+
+// ---------------------------------------------------------------- realistic look
+
+static const float PI = 3.14159265;
+
+// Shadow map pass: depth seen from the fixed key light.
+float4 vs_shadow(uint vid : SV_VertexID) : SV_Position {
+    TriInfo t = tris[vid / 3];
+    VertP p = verts[vid];
+    if (alpha_of(t.obj) < SOLID) return float4(0, 0, -1, 1);
+    float3 d = p.pos - sh_c.xyz;
+    return float4(dot(d, sh_r.xyz) * sh_r.w, dot(d, sh_u.xyz) * sh_r.w, 0.5 - dot(d, sh_f.xyz) * sh_f.w, 1);
+}
+
+// How much of the key light reaches a point (0..1), softened over 3x3 texels.
+float key_visibility(float3 wp, float3 n) {
+    float texel_world = 2.0 * sh_u.w / sh_r.w;
+    float3 d = wp + n * texel_world * 1.5 - sh_c.xyz;
+    float2 uv = float2(dot(d, sh_r.xyz) * sh_r.w * 0.5 + 0.5, 0.5 - dot(d, sh_u.xyz) * sh_r.w * 0.5);
+    float z = 0.5 - dot(d, sh_f.xyz) * sh_f.w + 0.0004;
+    if (any(uv < 0) || any(uv > 1)) return 1;
+    float lit = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lit += shadow_map.SampleCmpLevelZero(shadow_smp, uv + float2(x, y) * sh_u.w, z);
+    return lit / 9;
+}
+
+// The studio: a bright sky fading to a grey horizon and a dark floor, with
+// two soft boxes (one behind the key light) that shiny metal reflects.
+// The studio's sky and floor alone (soft light from all around).
+float3 sky(float3 dir) {
+    float up = dir.z * sh_c.w;
+    float3 horizon = float3(0.50, 0.52, 0.56);
+    return up >= 0 ? lerp(horizon, float3(0.95, 0.96, 1.0), saturate(up)) : lerp(horizon * 0.8, float3(0.12, 0.12, 0.13), saturate(-up * 2.5));
+}
+
+float3 studio(float3 dir, float rough) {
+    float3 c = sky(dir);
+    dir.z *= sh_c.w;
+    float w = 0.015 + rough * rough * 0.9;
+    float3 key = real_light.xyz;
+    key.z *= sh_c.w;
+    float3 s2 = normalize(float3(0.70, -0.40, 0.58));
+    float fade = 1 - rough * 0.7;
+    c += 5.0 * fade * smoothstep(1 - w, 1 - w * 0.25, dot(dir, key));
+    c += 2.5 * fade * smoothstep(1 - w, 1 - w * 0.25, dot(dir, s2));
+    // A strip light all round, low over the horizon: the bright rim that
+    // sloping solder fillets and bent leads catch.
+    float up = dir.z;
+    float soft = 0.03 + rough * 0.35;
+    c += 2.2 * fade * smoothstep(0.16 - soft, 0.16, up) * (1 - smoothstep(0.30, 0.30 + soft, up));
+    return c;
+}
+
+float3 tonemap(float3 x) {
+    // Filmic curve (ACES fit), then back to the screen's gamma.
+    x *= 0.85;
+    float3 m = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+    return pow(m, 1.0 / 2.2);
+}
+
+// Physically based shading: GGX highlights, Fresnel, studio reflections and
+// the key light's shadow. Colours come in the screen's gamma.
+float3 shade_real(float3 albedo_srgb, float metal, float rough, float3 wp, float3 n) {
+    float3 albedo = pow(saturate(albedo_srgb), 2.2);
+    float3 V = fwd_persp.w > 0.5 ? normalize(eye_focal.xyz - wp) : -fwd_persp.xyz;
+    n = normalize(n);
+    float NdotV = max(dot(n, V), 1e-3);
+    float3 L = real_light.xyz;
+    float NdotL = saturate(dot(n, L));
+    float vis = NdotL > 0 ? key_visibility(wp, n) : 0;
+    float3 H = normalize(L + V);
+    float a = max(rough * rough, 0.002);
+    float a2 = a * a;
+    float NdotH = saturate(dot(n, H));
+    float dn = NdotH * NdotH * (a2 - 1) + 1;
+    float D = a2 / (PI * dn * dn);
+    float k = (rough + 1) * (rough + 1) / 8;
+    float G = (NdotL / (NdotL * (1 - k) + k)) * (NdotV / (NdotV * (1 - k) + k));
+    float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metal);
+    float3 F = F0 + (1 - F0) * pow(1 - saturate(dot(V, H)), 5);
+    const float KEY = 3.2;
+    float3 spec = D * F * G / (4 * NdotL * NdotV + 1e-4) * NdotL * vis * KEY;
+    float3 diff = (1 - F) * (1 - metal) * albedo / PI * NdotL * vis * KEY;
+    // Light from the whole studio: diffuse from the sky round the normal,
+    // and its reflection (sharper the smoother the surface).
+    float3 amb = (1 - metal) * albedo * sky(n) * 0.8;
+    float3 Fr = F0 + (max(float3(1 - rough, 1 - rough, 1 - rough), F0) - F0) * pow(1 - NdotV, 5);
+    // Non-metals (mask, plastic) reflect far less, the rougher the less.
+    float3 refl = studio(reflect(-V, n), rough) * Fr * lerp(0.5 * (1 - rough), 1.0, metal);
+    // A little light from the viewer's side, so nothing turns pitch black.
+    float3 fill = (1 - metal) * albedo * saturate(dot(n, fill_cy.xyz)) * 0.25;
+    return tonemap(diff + spec + amb + refl + fill);
+}
+
+bool gold_like(float3 c) { return c.r > 0.55 && c.g > 0.40 && c.b < 0.50 && c.r > c.b + 0.25; }
+
+SurfTargets surface_real(SurfOut i) {
+    SurfTargets o;
+    o.id = i.obj;
+    o.k = i.k;
+    float3 albedo = i.base;
+    float metal = 0, rough = 0.5;
+    if (i.tex != 0) {
+        float4 c = board_colour(i.tex, i.uv);
+        if (c.a < 0.498) discard;
+        albedo = c.rgb;
+        float lum = dot(c.rgb, float3(0.3, 0.59, 0.11));
+        float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+        if (gold_like(c.rgb) || (sat < 0.12 && lum > 0.45 && lum < 0.82)) { metal = 1; rough = 0.32; }
+        else if (lum > 0.82) { rough = 0.75; }      // silkscreen
+        else { rough = 0.42; }                      // glossy solder mask
+    } else if (i.mat.y > 0.5) {
+        rough = 0.8;                                // printing
+    } else {
+        float shine = i.mat.x;
+        float lum = dot(albedo, float3(0.3, 0.59, 0.11));
+        float sat = max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b));
+        bool metallic = shine >= 0.3 && (gold_like(albedo) || (sat < 0.15 && lum > 0.4 && lum < 0.9));
+        if (metallic) { metal = 1; rough = shine >= 0.65 ? 0.07 : 0.30; }
+        else { rough = shine >= 0.3 ? 0.5 : 0.7; }
+    }
+    o.color = float4(shade_real(albedo, metal, rough, i.wpos, i.wn), 1);
+    return o;
+}
+
+SurfTargets ps_surface_real(SurfOut i) {
+    return surface_real(i);
+}
+
+SurfTargets ps_ghost_real(SurfOut i) {
+    float ks = solid_k.Load(int3(i.pos.xy, 0));
+    if (i.k <= ks) discard;
+    SurfTargets o = surface_real(i);
     o.color.a = i.alpha;
     return o;
 }

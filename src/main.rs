@@ -174,6 +174,8 @@ struct RenderKey {
     vis: u64,
     /// Drawn by the graphics card.
     gpu: bool,
+    /// Realistic look.
+    realistic: bool,
 }
 
 #[derive(Default)]
@@ -352,6 +354,8 @@ struct Viewer {
     sidebar_bottom: Rc<std::cell::Cell<f32>>,
     /// Draw the 3D view with the graphics card (falls back to the processor).
     gpu: bool,
+    /// Realistic look on the graphics card (lighting at each pixel, reflections, shadows).
+    realistic: bool,
     /// The graphics card failed and the user has been told.
     gpu_failed: bool,
 }
@@ -426,6 +430,7 @@ impl Viewer {
             ref_w: 52.0,
             comp_scroll: UniformListScrollHandle::new(),
             gpu: cfg!(windows) && !std::env::args().any(|a| a == "--cpu"),
+            realistic: std::env::args().any(|a| a == "--realistic"),
             gpu_failed: false,
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
@@ -1065,11 +1070,18 @@ impl Viewer {
         opts.highlight = self.selected.map(|i| i as u32 + 1);
         opts.axes = self.axes;
         opts.opacity = Some(self.opacity.clone());
+        // With the realistic look on, the saved picture has it too (it needs
+        // the graphics card; without one the usual look is saved).
+        opts.realistic = self.gpu && self.realistic;
         let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
         let marks = OverlayData { measures: self.measures.clone(), ..Default::default() };
         let task = cx.background_executor().spawn(async move {
             let (path, kind) = dialogs::save_image(owner, dir.as_deref(), &name)?;
-            let mut frame = render::render(&scene, &details, &cam, w, h, &opts);
+            #[cfg(windows)]
+            let gpu_frame = if opts.realistic { gpu::render(&scene, &details, &cam, w, h, &opts, None).ok() } else { None };
+            #[cfg(not(windows))]
+            let gpu_frame: Option<render::Frame> = None;
+            let mut frame = gpu_frame.unwrap_or_else(|| render::render(&scene, &details, &cam, w, h, &opts));
             marks.draw(&mut frame.bgra, w, h, &cam, ui_scale);
             Some((path.clone(), write_picture(&path, kind, frame)))
         });
@@ -1672,6 +1684,18 @@ impl Viewer {
                             cx.notify();
                         })),
                 )
+                .child(
+                    Switch::new("sw-real")
+                        .label(t!("sw-real"))
+                        .checked(self.realistic && self.gpu)
+                        .disabled(!self.gpu)
+                        .small()
+                        .tooltip(t!("sw-real-tip"))
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.realistic = *v;
+                            cx.notify();
+                        })),
+                )
             });
 
         let mut swatches = h_flex().gap_1p5().flex_wrap();
@@ -2074,6 +2098,7 @@ impl Render for Viewer {
             }
         }
         let use_gpu = self.gpu;
+        let realistic = self.gpu && self.realistic;
 
         let weak = cx.entity().downgrade();
         let viewport = canvas(
@@ -2081,7 +2106,7 @@ impl Render for Viewer {
                 let scale = window.scale_factor();
                 let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
                 let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
-                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu };
+                let key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu, realistic };
                 let mut guard = state.borrow_mut();
                 let st = &mut *guard;
                 st.bounds = Some(bounds);
@@ -2118,6 +2143,7 @@ impl Render for Viewer {
                     let (scene, details, opacity) = (scene.clone(), details.clone(), opacity.clone());
                     let job = cx.background_spawn(async move {
                         let mut opts = screen_options(style, dark, ss, scale);
+                        opts.realistic = realistic;
                         opts.highlight = highlight;
                         opts.axes = axes;
                         opts.opacity = Some(opacity);
@@ -2530,6 +2556,7 @@ fn export(argv: &[String]) -> bool {
     let ss = if argv.iter().any(|a| a == "--moving") { 1 } else { 3 };
     let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, ss, 1.0);
     opts.axes = true;
+    opts.realistic = argv.iter().any(|a| a == "--realistic");
     opts.opacity = Some(v.opacity.clone());
     // `--gpu`: draw it with the graphics card instead (for comparing the two).
     #[cfg(windows)]

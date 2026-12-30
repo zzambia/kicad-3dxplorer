@@ -36,6 +36,9 @@ export pictures or an A4 drawing sheet with a title block.
   supersampled when still, uses multi-level textures, and gets sharper
   patches when you zoom in, so silkscreen text stays readable. Round parts
   are shaded smoothly.
+- **Realistic look** (optional, graphics card): lighting at every pixel,
+  shiny metal and solder reflecting a studio, glossy solder mask, and soft
+  shadows.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline, and solder joints on the pads of fitted parts
   (concave fillets up each part's leads and end caps, fillets round
@@ -116,6 +119,7 @@ option takes a board, `-` means the example board.
 | `--cpu` | Start with the processor renderer instead of the graphics card |
 | `--no-solder` | Start without solder joints on the pads |
 | `--dnp` | Also show parts marked "do not populate", fitted and soldered |
+| `--realistic` | Start with the realistic look (graphics card; with `--export --gpu` too) |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |

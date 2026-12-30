@@ -190,11 +190,14 @@ pub struct RenderOptions {
     /// Use the simplified copies of far-away model parts (quick pictures only;
     /// the difference stays under half a pixel).
     pub lod: bool,
+    /// Realistic look (graphics card only): lighting at each pixel, metal and
+    /// plastic materials, studio reflections and shadows.
+    pub realistic: bool,
 }
 
 impl RenderOptions {
     pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
-        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false }
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false, realistic: false }
     }
 }
 
