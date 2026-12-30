@@ -5,7 +5,7 @@
 <h1 align="center">KiCad 3Dxplorer</h1>
 
 <p align="center">
-  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.14.1" src="https://img.shields.io/badge/release-v0.14.1-2f7d46?logo=github"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.14.2" src="https://img.shields.io/badge/release-v0.14.2-2f7d46?logo=github"></a>
   <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release builds on GitHub Actions" src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&amp;logoColor=white"></a>
   <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
   <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
@@ -306,13 +306,35 @@ Technologies or KiCad.
 
 ## Libraries
 
-- [gpui-kit](https://crates.io/crates/gpui-kit): GPUI, GPUI Component and icons
-- [image](https://crates.io/crates/image): PNG and JPG export
-- [flate2](https://crates.io/crates/flate2): packing the example board into the program
-- [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
-- [rayon](https://crates.io/crates/rayon): worker thread pool for the processor renderer
-- [wgpu](https://crates.io/crates/wgpu), [pollster](https://crates.io/crates/pollster), [bytemuck](https://crates.io/crates/bytemuck): hardware ray tracing (ray queries on Vulkan, Direct3D 12 and Metal)
-- [obvhs](https://crates.io/crates/obvhs), [glam](https://crates.io/crates/glam): the compressed wide BVH the path tracer traverses on the graphics card; the traversal shader is adapted from [Tray Racing](https://github.com/DGriffin91/tray_racing) (MIT/Apache-2.0, `licenses/tray_racing-LICENSE-MIT.txt`)
-- [windows](https://crates.io/crates/windows): Direct3D 11 for the graphics card renderer
-- [windows-sys](https://crates.io/crates/windows-sys), [raw-window-handle](https://crates.io/crates/raw-window-handle): native dialogs
-- [winresource](https://crates.io/crates/winresource): icon in the Windows `.exe`
+KiCad 3Dxplorer is built on these Rust crates (versions as in `Cargo.toml`;
+`Cargo.lock` pins the exact ones, about 890 packages in all with their own
+dependencies):
+
+| Crate | Version | Platforms | Licence | Used for |
+|---|---|---|---|---|
+| [gpui-kit](https://crates.io/crates/gpui-kit) | 1.2 | all | Apache-2.0 | The window and interface: GPUI, GPUI Component widgets, Lucide icons; `test-support` for `--screenshot` |
+| [image](https://crates.io/crates/image) | 0.25 | all | MIT or Apache-2.0 | Saving pictures as PNG and JPG |
+| [flate2](https://crates.io/crates/flate2) | 1.2 | all | MIT or Apache-2.0 | Packing the example board into the program (at build time) and unpacking it |
+| [fluent-bundle](https://crates.io/crates/fluent-bundle) | 0.16 | all | MIT or Apache-2.0 | Translations (Fluent files in `locales/`) |
+| [unic-langid](https://crates.io/crates/unic-langid) | 0.9 | all | MIT or Apache-2.0 | Language identifiers for the translations |
+| [sys-locale](https://crates.io/crates/sys-locale) | 0.3 | all | MIT or Apache-2.0 | The system language, for the default interface language |
+| [rayon](https://crates.io/crates/rayon) | 1.12 | all | MIT or Apache-2.0 | Worker threads of the processor renderer and the scene builder |
+| [wgpu](https://crates.io/crates/wgpu) | 30 | all | MIT or Apache-2.0 | Path tracing on ray-tracing hardware: ray queries on Vulkan, Direct3D 12 or Metal |
+| [pollster](https://crates.io/crates/pollster) | 0.4 | all | MIT or Apache-2.0 | Waiting for wgpu's start-up and results |
+| [bytemuck](https://crates.io/crates/bytemuck) | 1 | all | MIT, Apache-2.0 or Zlib | Data sent to the graphics card by wgpu |
+| [raw-window-handle](https://crates.io/crates/raw-window-handle) | 0.6 | all | MIT, Apache-2.0 or Zlib | The native window, for dialogs and window placement |
+| [obvhs](https://crates.io/crates/obvhs) | 0.4 | Windows | MIT or Apache-2.0 | Compressed wide BVH (CWBVH) for the Direct3D 11 path tracer |
+| [glam](https://crates.io/crates/glam) | 0.34 | Windows | MIT or Apache-2.0 | Vectors for building the BVH with obvhs |
+| [windows](https://crates.io/crates/windows) | 0.62 | Windows | MIT or Apache-2.0 | Direct3D 11 renderer and shader compiler |
+| [windows-sys](https://crates.io/crates/windows-sys) | 0.61 | Windows | MIT or Apache-2.0 | Native open and save dialogs, COM, keeping screenshot windows in the background |
+| [winresource](https://crates.io/crates/winresource) | 0.1 | Windows, build only | MIT | Icon and version information in the `.exe` |
+
+### Code, data and artwork from other projects
+
+| What | From | Licence |
+|---|---|---|
+| CWBVH traversal in `src/gpu_pt.hlsl` | [Tray Racing](https://github.com/DGriffin91/tray_racing) by DGriffin91, HLSL by Tomasz Stachowiak; based on Ylitie et al., *Efficient Incoherent Ray Traversal on GPUs Through Compressed Wide BVHs* (2017) | MIT or Apache-2.0, see `licenses/tray_racing-LICENSE-MIT.txt` |
+| Interface icons | [Lucide](https://lucide.dev), through gpui-kit | ISC |
+| Example board | [Tiny Tapeout 4+ demo board](https://github.com/TinyTapeout/tt-demo-pcb), © 2023 Pat Deegan, Psychogenic Technologies | Apache-2.0, see [`NOTICE.md`](assets/sample/tinytapeout-demo/NOTICE.md) |
+| 3D models from the example board's own library (three) | The same Tiny Tapeout board repository | Apache-2.0 |
+| Standard 3D models used by the example board | [KiCad libraries](https://www.kicad.org/libraries/license/) (STEP models from KiCad 10) | CC-BY-SA 4.0 with an exception for designs that use them |

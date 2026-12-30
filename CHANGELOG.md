@@ -25,6 +25,13 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.14.2 — 2026-12-30
+
+### Changed
+- README: the libraries list is now a table with each crate's version,
+  platforms, licence and use, plus the code, icons, example board and 3D
+  models taken from other projects.
+
 ## 0.14.1 — 2026-12-30
 
 ### Changed
