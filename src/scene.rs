@@ -17,6 +17,8 @@ pub struct SceneOptions {
     pub models: bool,
     /// Silkscreen colour, or None when the silkscreen is hidden.
     pub silk: Option<[f32; 3]>,
+    /// Solder joints on the pads of fitted components.
+    pub solder: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -302,6 +304,128 @@ fn rot(v: V3, axis: usize, deg: f64) -> V3 {
     }
 }
 
+
+/// Solder colour: bright tin, shiny.
+const SOLDER: [f32; 3] = [0.84, 0.85, 0.87];
+const SOLDER_SHINE: f32 = 0.7;
+
+/// Rings from a pad's outline towards a target, as solder surfaces:
+/// `ring(a)` gives the outline point i moved a fraction a of the way, and
+/// `height(a)` the height there. The last ring is closed with a cap.
+fn solder_rings(out: &mut Vec<Tri>, outline: &[P], target: &dyn Fn(usize, f64) -> P, height: &dyn Fn(f64) -> f64, rings: usize, z0: f64, up: f64, obj: u32) {
+    let n = outline.len();
+    if n < 3 {
+        return;
+    }
+    let at = |i: usize, a: f64| w3(target(i, a), z0 + up * height(a));
+    for k in 0..rings {
+        let (a0, a1) = (k as f64 / rings as f64, (k + 1) as f64 / rings as f64);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let (p, q, r, s) = (at(i, a0), at(j, a0), at(j, a1), at(i, a1));
+            out.push(Tri::flat([p, q, r], SOLDER, obj, SOLDER_SHINE));
+            out.push(Tri::flat([p, r, s], SOLDER, obj, SOLDER_SHINE));
+        }
+    }
+    // Cap: a fan round the centre of the last ring.
+    let last: Vec<V3> = (0..n).map(|i| at(i, 1.0)).collect();
+    let c = last.iter().fold(V3::default(), |acc, p| acc + *p) * (1.0 / n as f32);
+    for i in 0..n {
+        out.push(Tri::flat([c, last[i], last[(i + 1) % n]], SOLDER, obj, SOLDER_SHINE));
+    }
+}
+
+/// A pad's outline for its solder, coarser than the copper's: 16 sides for
+/// round pads and 5 points per rounded corner are plenty under solder.
+fn solder_outline(pad: &crate::pcb::Pad) -> Option<Vec<P>> {
+    use crate::pcb::PadShape;
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let (w, h) = pad.size;
+    let rounded = |r: f64| -> Vec<P> {
+        let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+        let (x, y) = (w / 2.0 - r, h / 2.0 - r);
+        let mut v = Vec::with_capacity(20);
+        for (k, c) in [(x, y), (-x, y), (-x, -y), (x, -y)].into_iter().enumerate() {
+            for i in 0..5 {
+                let a = FRAC_PI_2 * (k as f64 + i as f64 / 4.0);
+                v.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
+            }
+        }
+        v
+    };
+    let local: Vec<P> = match &pad.shape {
+        PadShape::Circle => (0..16).map(|i| {
+            let a = TAU * i as f64 / 16.0;
+            (w / 2.0 * a.cos(), w / 2.0 * a.sin())
+        }).collect(),
+        PadShape::Oval => rounded(w.min(h) / 2.0),
+        PadShape::RoundRect(ratio) if ratio * w.min(h) > 1e-6 => rounded(ratio * w.min(h)),
+        PadShape::Rect | PadShape::RoundRect(_) => vec![(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)],
+        PadShape::Custom(_) => return pad.outlines().pop().filter(|o| o.len() >= 3),
+    };
+    let xf = Xf { pos: pad.pos, angle: pad.angle };
+    Some(local.into_iter().map(|p| xf.apply(p)).collect())
+}
+
+/// Solder on a footprint's pads: a low rounded mound on surface-mount pads
+/// that have solder paste, and on through-hole pads a fillet rising to the
+/// pin on the soldered side, plus a thin one on the component side.
+fn add_solder(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
+    let lib = fp.lib.to_ascii_lowercase();
+    if fp.board_only || fp.dnp || ["mountinghole", "fiducial", "nettie", "logo"].iter().any(|k| lib.contains(k)) {
+        return;
+    }
+    // Just off the copper, so the rim does not flicker against the board.
+    const LIFT: f64 = 0.004;
+    for pad in &fp.pads {
+        let Some(outline) = solder_outline(pad) else { continue };
+        let c = pad.pos;
+        let (w, h) = pad.size;
+        let small = w.min(h);
+        match pad.drill {
+            None => {
+                let top = pad.on("F.Cu") && (pad.on("F.Paste") || pad.on("*.Paste"));
+                let bottom = pad.on("B.Cu") && (pad.on("B.Paste") || pad.on("*.Paste"));
+                if !top && !bottom {
+                    continue;
+                }
+                let (z0, up) = if top { (thickness + LIFT, 1.0) } else { (-LIFT, -1.0) };
+                // Reflowed paste: about a tenth of a millimetre, less on tiny pads.
+                let hmax = (small * 0.3).clamp(0.03, 0.12);
+                let target = |i: usize, a: f64| {
+                    let p = outline[i];
+                    let s = 1.0 - 0.45 * a * a;
+                    (c.0 + (p.0 - c.0) * s, c.1 + (p.1 - c.1) * s)
+                };
+                let height = |a: f64| hmax * (a * std::f64::consts::FRAC_PI_2).sin();
+                solder_rings(out, &outline, &target, &height, 4, z0, up, obj);
+            }
+            Some((dw, dh)) => {
+                if !pad.plated || dw <= 0.0 {
+                    continue;
+                }
+                // The pin: a little narrower than the hole.
+                let pin = dw.min(dh) * 0.5 * 0.7;
+                let toward_pin = |i: usize, a: f64| {
+                    let p = outline[i];
+                    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+                    let d = (dx * dx + dy * dy).sqrt().max(1e-9);
+                    let q = (c.0 + dx / d * pin, c.1 + dy / d * pin);
+                    (p.0 + (q.0 - p.0) * a, p.1 + (q.1 - p.1) * a)
+                };
+                // Soldered side (opposite the component): a concave fillet up the pin.
+                let hs = (dw.min(dh) * 0.9).clamp(0.3, 0.9);
+                let (z_sold, up_sold) = if fp.back { (thickness + LIFT, 1.0) } else { (-LIFT, -1.0) };
+                solder_rings(out, &outline, &toward_pin, &|a: f64| hs * a.powf(2.2), 4, z_sold, up_sold, obj);
+                // Component side: a thin ring of solder drawn up through the hole.
+                let hc = (small * 0.08).clamp(0.03, 0.12);
+                let (z_comp, up_comp) = if fp.back { (-LIFT, -1.0) } else { (thickness + LIFT, 1.0) };
+                solder_rings(out, &outline, &toward_pin, &|a: f64| hc * a.powf(1.5), 2, z_comp, up_comp, obj);
+            }
+        }
+    }
+}
+
 fn add_model(out: &mut Vec<Tri>, fp: &Footprint, m: &crate::pcb::Model3d, mesh: &vrml::Mesh, obj: u32, thickness: f64) {
     let unit = mesh.unit;
     for (tri, color) in &mesh.tris {
@@ -428,6 +552,9 @@ pub fn build(
             if matches!(st, ModelStatus::Loaded(_)) {
                 loaded += 1;
             }
+        }
+        if opts.solder {
+            add_solder(&mut tris, fp, obj, t);
         }
         if !drawn && opts.components && kind_on {
             let before = tris.len();

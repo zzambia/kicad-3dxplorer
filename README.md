@@ -37,7 +37,8 @@ export pictures or an A4 drawing sheet with a title block.
   patches when you zoom in, so silkscreen text stays readable. Round parts
   are shaded smoothly.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
-  vias and the board outline.
+  vias and the board outline, and solder joints on the pads of fitted parts
+  (surface-mount mounds and through-hole fillets; can be turned off).
 - **Views**: 3D, top, bottom, front, back, left and right presets; perspective
   or parallel projection; axes.
 - **Drawing styles**: solid, solid with edges, hidden line, and wireframe.
@@ -110,6 +111,7 @@ option takes a board, `-` means the example board.
 | `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
 | `--cpu` | Start with the processor renderer instead of the graphics card |
+| `--no-solder` | Start without solder joints on the pads |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |

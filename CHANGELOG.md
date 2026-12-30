@@ -25,6 +25,17 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-30
+
+### Added
+- Solder joints (**View → Solder joints**, on by default): a rounded,
+  shiny mound of solder on every surface-mount pad that has solder paste,
+  and on through-hole pads a fillet rising to the pin on the soldered side
+  plus a thin ring on the component side. Parts marked "do not populate",
+  mounting holes, fiducials and board-only footprints get none. Solder
+  belongs to its component, so hiding a component or making it see-through
+  does the same to its solder. `--no-solder` starts with them off.
+
 ## 0.7.2 — 2026-12-30
 
 ### Fixed

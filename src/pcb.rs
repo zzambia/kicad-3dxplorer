@@ -174,6 +174,8 @@ pub struct Footprint {
     pub body: Option<(P, P)>,
     pub through_hole: bool,
     pub board_only: bool,
+    /// Marked "do not populate": not fitted, so not soldered either.
+    pub dnp: bool,
 }
 
 impl Footprint {
@@ -592,6 +594,7 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
         body: None,
         through_hole: false,
         board_only: false,
+        dnp: false,
     };
     let mut fab = BBox::default();
     let mut crt = BBox::default();
@@ -658,6 +661,7 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
             "attr" => {
                 fp.through_hole |= c.has_atom("through_hole");
                 fp.board_only |= c.has_atom("board_only") || c.has_atom("virtual");
+                fp.dnp |= c.has_atom("dnp");
             }
             _ => {}
         }
