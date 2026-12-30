@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.9.3 — 2026-12-30
+
+### Fixed
+- Solder fillets along the long sides of rectangular pads (such as the gold
+  pins of the example board's SMD pin headers) showed streaks: each side was
+  one long thin strip that smeared the lighting. The pad outlines used for
+  solder now have points every 0.15 mm or more (about 24 round a pad), so
+  the fillets shade smoothly.
+
 ## 0.9.2 — 2026-12-30
 
 ### Fixed

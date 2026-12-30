@@ -367,7 +367,28 @@ fn solder_outline(pad: &crate::pcb::Pad) -> Option<Vec<P>> {
         PadShape::Custom(_) => return pad.outlines().pop().filter(|o| o.len() >= 3),
     };
     let xf = Xf { pos: pad.pos, angle: pad.angle };
-    Some(local.into_iter().map(|p| xf.apply(p)).collect())
+    // Long straight sides get points every so often, so the solder's
+    // surface along them is made of narrow pieces that shade smoothly
+    // (one long thin strip per side smears the lighting).
+    let perimeter: f64 = (0..local.len()).map(|i| {
+        let (a, b) = (local[i], local[(i + 1) % local.len()]);
+        ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
+    }).sum();
+    if matches!(pad.shape, PadShape::Circle) {
+        return Some(local.into_iter().map(|p| xf.apply(p)).collect());
+    }
+    let step = (perimeter / 24.0).max(0.15);
+    let mut dense = Vec::with_capacity(local.len() * 2);
+    for i in 0..local.len() {
+        let (a, b) = (local[i], local[(i + 1) % local.len()]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let n = ((len / step).ceil() as usize).clamp(1, 16);
+        for k in 0..n {
+            let t = k as f64 / n as f64;
+            dense.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    }
+    Some(dense.into_iter().map(|p| xf.apply(p)).collect())
 }
 
 /// Where a part's terminal (lead foot, end cap) sits over a pad, from the
