@@ -1118,7 +1118,9 @@ impl Gpu {
                 ctx.CSSetUnorderedAccessViews(0, 1, Some(&uav), None);
                 ctx.CSSetShader(&pts.trace, None);
                 for pass in 0..passes {
-                    cbd.pt0 = [base + pass + 1, 1, PT_BOUNCES, 0];
+                    // KX_PT_BOUNCES: developer override, for measuring ray speed.
+                    let bounces = std::env::var("KX_PT_BOUNCES").ok().and_then(|b| b.parse().ok()).unwrap_or(PT_BOUNCES);
+                    cbd.pt0 = [base + pass + 1, 1, bounces, 0];
                     set_cb(&cbd)?;
                     ctx.Dispatch((w as u32).div_ceil(8), (h as u32).div_ceil(8), 1);
                 }

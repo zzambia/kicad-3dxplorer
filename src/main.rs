@@ -2598,6 +2598,39 @@ fn profile_report(rows: &[(f32, f32, FrameTiming)], tris: usize) -> String {
 }
 
 /// `--export <board|-> <picture.png|jpg>`: save a picture of the 3D view without a window.
+/// `--dump-triangles <board|-> <file>` (developer tool, for comparing ray
+/// tracers): the scene's triangles as little-endian f32 (9 per triangle),
+/// after a header of the camera for a 1600 x 1000 picture: eye, right, up,
+/// forward (3 f32 each), focal length in pixels, triangle count (u32).
+fn dump_triangles(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--dump-triangles") else { return false };
+    let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
+    let Some(out) = argv.get(i + 2) else { return true };
+    let mut v = Viewer::new(board, None);
+    apply_view_args(&mut v, argv);
+    let b = v.cam.basis();
+    let focal = 500.0 / (v.cam.fov.to_radians() / 2.0).tan();
+    let mut bytes = Vec::with_capacity(v.scene.tris.len() * 36 + 64);
+    for x in [b.eye, b.right, b.up, b.fwd] {
+        for c in [x.x, x.y, x.z] {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&focal.to_le_bytes());
+    bytes.extend_from_slice(&(v.scene.tris.len() as u32).to_le_bytes());
+    for t in &v.scene.tris {
+        for p in t.p {
+            for c in [p.x, p.y, p.z] {
+                bytes.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+    if let Err(e) = std::fs::write(out, bytes) {
+        eprintln!("{e}");
+    }
+    true
+}
+
 fn export(argv: &[String]) -> bool {
     let Some(i) = argv.iter().position(|a| a == "--export") else { return false };
     let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
@@ -2779,7 +2812,7 @@ fn main() {
         Some(i) => i18n::LangChoice::Fixed(i),
         None => i18n::load_choice(),
     });
-    if bench(&argv) || export(&argv) || export_sheet_cli(&argv) {
+    if bench(&argv) || dump_triangles(&argv) || export(&argv) || export_sheet_cli(&argv) {
         return;
     }
     let style = arg_style(&argv);

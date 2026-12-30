@@ -119,6 +119,7 @@ option takes a board, `-` means the example board.
 | `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`); add `--gpu` to draw it on the graphics card, `--moving` for the quick picture shown while turning |
 | `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
 | `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
+| `--dump-triangles <board\|-> <file>` | Write the camera and all triangles of the scene to a binary file, for comparing path tracers; see [`docs/PATHTRACERS.md`](docs/PATHTRACERS.md) |
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
 | `--cpu` | Start with the processor renderer instead of the graphics card |
 | `--no-solder` | Start without solder joints on the pads |
@@ -177,6 +178,7 @@ on Windows.
 | `assets/sample/tinytapeout-demo/` | The example board and the 3D models it uses, with its licence and `NOTICE.md` |
 | `locales/` | Translation files, one folder per language |
 | `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
+| `docs/PATHTRACERS.md` | Comparison of the built-in path tracer with other path tracers and hardware ray tracing |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
 | `tools/release_notes.py` | Checks a tag against `Cargo.toml` and prints its changelog section (used by the release workflow) |

@@ -25,6 +25,18 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-30
+
+### Added
+- `--dump-triangles <board|-> <file>` writes the camera and every triangle of
+  the scene to a binary file, so other path tracers can be tested on the same
+  geometry.
+- The `KX_PT_BOUNCES` environment variable sets the number of light bounces of
+  the path tracer (default 4), for testing.
+- `docs/PATHTRACERS.md`: measurements of the built-in path tracer against
+  Vulkan hardware ray queries (wgpu), Rust3D and a survey of other engines,
+  with a recommendation.
+
 ## 0.11.0 — 2026-12-30
 
 ### Added
