@@ -1,5 +1,7 @@
-# Builds KiCad 3Dxplorer for Windows (x64 and ARM64) and publishes a GitHub
-# release whenever a version tag (vMAJOR.MINOR.PATCH) is pushed.
+# Builds KiCad 3Dxplorer for Windows (x64 and ARM64) and macOS (Apple
+# Silicon) and publishes a GitHub release whenever a version tag
+# (vMAJOR.MINOR.PATCH) is pushed. The macOS build is new: if it fails, the
+# Windows release is still published.
 # It can also be started by hand (Actions → Release → Run workflow) for an
 # existing tag, to rebuild that release.
 
@@ -86,9 +88,54 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  build-macos:
+    name: Build macOS arm64
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-darwin
+
+      - name: Build
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Smoke test
+        run: |
+          exe="target/aarch64-apple-darwin/release/kicad-3dxplorer"
+          "$exe" --export - smoke.png
+          test -s smoke.png
+          # Path tracing on Metal ray tracing, if this machine offers it (for the log only).
+          "$exe" --export - smoke_pt.png --pathtrace 8 || true
+
+      - name: Package
+        run: |
+          name="kicad-3dxplorer-$TAG-macos-arm64"
+          dir="dist/$name"
+          mkdir -p "$dir"
+          cp "target/aarch64-apple-darwin/release/kicad-3dxplorer" "$dir/"
+          cp README.md CHANGELOG.md "$dir/"
+          cp -R locales licenses "$dir/"
+          (cd dist && zip -qr "$name.zip" "$name")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error
+
   release:
     name: Publish release
-    needs: build
+    needs: [build, build-macos]
+    if: ${{ always() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

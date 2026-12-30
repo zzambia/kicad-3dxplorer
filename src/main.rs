@@ -9,6 +9,7 @@ mod edges;
 mod font;
 #[cfg(windows)]
 mod gpu;
+mod hwrt;
 mod i18n;
 mod overlay;
 mod pcb;
@@ -365,6 +366,9 @@ struct Viewer {
     pathtrace: bool,
     /// The graphics card failed and the user has been told.
     gpu_failed: bool,
+    /// Without the Direct3D renderer (macOS, Linux): a graphics card with
+    /// ray-tracing hardware is there, so path tracing is offered.
+    hw_rt: bool,
 }
 
 /// The component list never gets shorter than this; the sidebar scrolls instead.
@@ -442,6 +446,7 @@ impl Viewer {
             realistic: std::env::args().any(|a| a == "--realistic" || a == "--pathtrace"),
             pathtrace: std::env::args().any(|a| a == "--pathtrace"),
             gpu_failed: false,
+            hw_rt: !cfg!(windows) && hwrt::available(),
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
         match file {
@@ -1082,30 +1087,24 @@ impl Viewer {
         opts.opacity = Some(self.opacity.clone());
         // With the realistic look on, the saved picture has it too (it needs
         // the graphics card; without one the usual look is saved).
-        opts.realistic = self.gpu && self.realistic;
+        opts.realistic = (self.gpu || self.hw_rt) && self.realistic;
         // Path tracing on: the saved picture is refined to the full sample count.
         opts.path_trace = opts.realistic && self.pathtrace;
         let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
         let marks = OverlayData { measures: self.measures.clone(), ..Default::default() };
         let task = cx.background_executor().spawn(async move {
             let (path, kind) = dialogs::save_image(owner, dir.as_deref(), &name)?;
-            #[cfg(windows)]
-            let gpu_frame = if opts.realistic {
-                let start = Instant::now();
-                let mut frame = gpu::render(&scene, &details, &cam, w, h, &opts, None).ok();
-                while opts.path_trace && start.elapsed() < Duration::from_secs(120) {
-                    let n = frame.as_ref().map(|f| f.stats.pt_samples).unwrap_or(0);
-                    if n == 0 || n >= PT_TARGET {
-                        break;
-                    }
-                    frame = gpu::render(&scene, &details, &cam, w, h, &opts, frame.take()).ok();
-                }
-                frame
+            let gpu_frame = if opts.path_trace {
+                path_traced(&scene, &details, &cam, w, h, &opts, PT_TARGET, Duration::from_secs(120))
+            } else if opts.realistic {
+                #[cfg(windows)]
+                let f = gpu::render(&scene, &details, &cam, w, h, &opts, None).ok();
+                #[cfg(not(windows))]
+                let f: Option<render::Frame> = None;
+                f
             } else {
                 None
             };
-            #[cfg(not(windows))]
-            let gpu_frame: Option<render::Frame> = None;
             let mut frame = gpu_frame.unwrap_or_else(|| render::render(&scene, &details, &cam, w, h, &opts));
             marks.draw(&mut frame.bgra, w, h, &cam, ui_scale);
             Some((path.clone(), write_picture(&path, kind, frame)))
@@ -1251,6 +1250,72 @@ fn write_picture(path: &std::path::Path, kind: dialogs::ImageKind, frame: render
             enc.encode_image(&rgb).map_err(|e| e.to_string())
         }
         dialogs::ImageKind::Pdf => Err(t!("error-pdf-use-sheet")),
+    }
+}
+
+/// A path-traced picture, refined until `target` samples are averaged or
+/// `limit` has passed; None when path tracing is not available. On Windows
+/// the Direct3D 11 renderer path-traces (with the ray-tracing hardware when
+/// there is one); elsewhere the ray-tracing hardware colours a picture from
+/// the processor renderer.
+#[allow(clippy::too_many_arguments)]
+fn path_traced(scene: &Arc<render::Scene>, details: &[Option<Arc<texture::Detail>>], cam: &render::Camera, w: usize, h: usize, opts: &render::RenderOptions, target: u32, limit: Duration) -> Option<render::Frame> {
+    let start = Instant::now();
+    #[cfg(windows)]
+    {
+        let mut frame = gpu::render(scene, details, cam, w, h, opts, None).ok();
+        while start.elapsed() < limit {
+            let n = frame.as_ref().map(|f| f.stats.pt_samples).unwrap_or(0);
+            if n == 0 || n >= target {
+                break;
+            }
+            frame = gpu::render(scene, details, cam, w, h, opts, frame.take()).ok();
+        }
+        frame
+    }
+    #[cfg(not(windows))]
+    {
+        let mut o = opts.clone();
+        o.supersample = 1;
+        let mut frame = render::render(scene, details, cam, w, h, &o);
+        let mut pix = Vec::new();
+        let mut n = 0;
+        while n < target && start.elapsed() < limit {
+            match hwrt::trace(scene, cam, w, h, opts, pix) {
+                Ok((p, k)) => (pix, n) = (p, k),
+                Err(e) => {
+                    eprintln!("hardware ray tracing: {e}");
+                    return None;
+                }
+            }
+        }
+        frame.bgra = pix;
+        frame.stats.pt_samples = n;
+        frame.stats.hw_rt = true;
+        frame.stats.gpu = true;
+        if opts.axes {
+            render::draw_axes(&mut frame.bgra, w, h, &cam.basis());
+        }
+        Some(frame)
+    }
+}
+
+/// Without the Direct3D renderer (macOS, Linux): more path-traced samples
+/// from the ray-tracing hardware, in place of the processor renderer's
+/// colours (its object ids and depths stay, for picking and measuring).
+#[cfg(not(windows))]
+fn hw_colour(frame: &mut render::Frame, scene: &Arc<render::Scene>, cam: &render::Camera, opts: &render::RenderOptions) {
+    match hwrt::trace(scene, cam, frame.w, frame.h, opts, Vec::new()) {
+        Ok((pix, n)) => {
+            frame.bgra = pix;
+            frame.stats.pt_samples = n;
+            frame.stats.hw_rt = true;
+            frame.stats.gpu = true;
+            if opts.axes {
+                render::draw_axes(&mut frame.bgra, frame.w, frame.h, &cam.basis());
+            }
+        }
+        Err(e) => eprintln!("hardware ray tracing: {e}"),
     }
 }
 
@@ -1733,6 +1798,22 @@ impl Viewer {
                             cx.notify();
                         })),
                 )
+            })
+            // Without the Direct3D renderer (macOS, Linux): path tracing on the
+            // ray-tracing hardware, when the graphics card has it.
+            .when(!cfg!(windows) && self.hw_rt, |el| {
+                el.child(
+                    Switch::new("sw-pt")
+                        .label(t!("sw-pt"))
+                        .checked(self.pathtrace && self.realistic)
+                        .small()
+                        .tooltip(t!("sw-pt-tip"))
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.pathtrace = *v;
+                            this.realistic = *v;
+                            cx.notify();
+                        })),
+                )
             });
 
         let mut swatches = h_flex().gap_1p5().flex_wrap();
@@ -2135,7 +2216,7 @@ impl Render for Viewer {
             }
         }
         let use_gpu = self.gpu;
-        let realistic = self.gpu && self.realistic;
+        let realistic = (self.gpu || self.hw_rt) && self.realistic;
         // Path tracing only while the view is still (quality 2); moving uses
         // the quick rasterised realistic look.
         let pt_on = realistic && self.pathtrace && ss > 1;
@@ -2211,7 +2292,17 @@ impl Render for Viewer {
                         } else {
                             spare
                         };
-                        render::render_into(&scene, &details, &cam, w, h, &opts, spare)
+                        #[cfg(not(windows))]
+                        if pt_on {
+                            opts.supersample = 1;
+                        }
+                        #[allow(unused_mut)]
+                        let mut frame = render::render_into(&scene, &details, &cam, w, h, &opts, spare);
+                        #[cfg(not(windows))]
+                        if pt_on {
+                            hw_colour(&mut frame, &scene, &cam, &opts);
+                        }
+                        frame
                     });
                     let (state, weak) = (state.clone(), weak.clone());
                     cx.spawn(async move |cx| {
@@ -2313,7 +2404,17 @@ impl Render for Viewer {
 
         let last_ms = self.view.borrow().last_ms;
         let pt_samples = self.view.borrow().pt_samples;
-        let drawn_by = self.view.borrow().frame.as_ref().map(|f| if f.stats.gpu { "GPU" } else { "CPU" }).unwrap_or("");
+        let drawn_by = self
+            .view
+            .borrow()
+            .frame
+            .as_ref()
+            .map(|f| match (f.stats.hw_rt, f.stats.gpu) {
+                (true, _) => format!("GPU · RT · {}", hwrt::describe().unwrap_or_default()),
+                (false, true) => "GPU".to_string(),
+                (false, false) => "CPU".to_string(),
+            })
+            .unwrap_or_default();
         let tris = self.info.as_ref().map(|i| i.triangles).unwrap_or(0);
         let sel_text = self
             .selected
@@ -2651,36 +2752,23 @@ fn export(argv: &[String]) -> bool {
         opts.realistic = true;
         opts.path_trace = true;
     }
-    #[cfg(windows)]
     let gpu_frame = if let Some(target) = pt_target {
         let t = Instant::now();
-        let mut frame = None;
-        while t.elapsed().as_secs() < 300 {
-            match gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, frame.take()) {
-                Ok(f) => {
-                    let n = f.stats.pt_samples;
-                    frame = Some(f);
-                    if n == 0 || n >= target {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    break;
-                }
-            }
-        }
+        let frame = path_traced(&v.scene, &[], &v.cam, 1600, 1000, &opts, target, Duration::from_secs(300));
         if let Some(f) = &frame {
-            println!("path traced: {} samples in {:.1} s", f.stats.pt_samples, t.elapsed().as_secs_f32());
+            let engine = if f.stats.hw_rt { format!("ray-tracing hardware, {}", hwrt::describe().unwrap_or_default()) } else { "Direct3D 11 compute".to_string() };
+            println!("path traced: {} samples in {:.1} s ({engine})", f.stats.pt_samples, t.elapsed().as_secs_f32());
         }
         frame
     } else if argv.iter().any(|a| a == "--gpu") {
-        gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, None).map_err(|e| eprintln!("{e}")).ok()
+        #[cfg(windows)]
+        let f = gpu::render(&v.scene, &[], &v.cam, 1600, 1000, &opts, None).map_err(|e| eprintln!("{e}")).ok();
+        #[cfg(not(windows))]
+        let f: Option<render::Frame> = None;
+        f
     } else {
         None
     };
-    #[cfg(not(windows))]
-    let gpu_frame: Option<render::Frame> = None;
     let mut frame = gpu_frame.unwrap_or_else(|| render::render(&v.scene, &[], &v.cam, 1600, 1000, &opts));
     let marks = OverlayData { measures: arg_measures(argv), ..Default::default() };
     marks.draw(&mut frame.bgra, 1600, 1000, &v.cam, 1.0);
@@ -2812,6 +2900,10 @@ fn main() {
         Some(i) => i18n::LangChoice::Fixed(i),
         None => i18n::load_choice(),
     });
+    // `--rt auto|vulkan|dx12|metal|off`: which graphics interface hardware ray tracing uses.
+    if let Some(p) = argv.iter().position(|a| a == "--rt").and_then(|i| argv.get(i + 1)) {
+        hwrt::set_preference(p);
+    }
     if bench(&argv) || dump_triangles(&argv) || export(&argv) || export_sheet_cli(&argv) {
         return;
     }
@@ -2871,9 +2963,15 @@ fn main() {
                     win_size = (f32::max(w, 800.0), f32::max(h, 500.0));
                 }
             }
-        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" {
+        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" || a == "--rt" {
             args.next();
-        } else if a == "--measure-mode" || a == "--ortho" || a == "--cpu" || a == "--gpu" {
+        } else if a == "--pathtrace" {
+            // Optional sample count (used by --export).
+            if args.peek().map(|n| n.parse::<u32>().is_ok()).unwrap_or(false) {
+                args.next();
+            }
+        } else if a.starts_with("--") {
+            // Other switches (--cpu, --realistic, --dnp, ...) are read where they are used.
         } else {
             file = Some(PathBuf::from(a));
         }

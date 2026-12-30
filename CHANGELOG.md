@@ -25,6 +25,31 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.13.0 — 2026-12-30
+
+### Added
+- Path tracing on the graphics card's ray-tracing hardware, through wgpu ray
+  queries on the graphics interface of the running platform: Vulkan
+  (Snapdragon/Adreno, NVIDIA, AMD, Intel), Direct3D 12, or Metal (Apple
+  Silicon). On the KFM board, 256 samples take 1.7 s instead of 23 s (full
+  view) and 5 s instead of 84 s (close-up) on an Adreno X2-90. Without
+  ray-tracing hardware the Direct3D 11 path tracer is used as before.
+- The status bar names the engine, e.g. `GPU · RT · Vulkan · Adreno X2-90 GPU`.
+- `--rt auto|vulkan|dx12|metal|off` (or `KX_RT`) chooses the graphics
+  interface for hardware ray tracing; `KX_RT_DEBUG` and `KX_RT_VIEW` help
+  diagnose it.
+- On macOS and Linux, path tracing is offered when the graphics card has
+  ray-tracing hardware.
+- The release workflow also builds a macOS (Apple Silicon) version.
+
+### Fixed
+- Switches such as `--realistic` and `--pathtrace` are no longer taken for
+  the name of a board to open.
+
+### Changed
+- `docs/PATHTRACERS.md`: the earlier measurements were on the example board,
+  not the KFM board as stated; results of the new path tracer added.
+
 ## 0.12.0 — 2026-12-30
 
 ### Added

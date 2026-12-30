@@ -41,8 +41,14 @@ export pictures or an A4 drawing sheet with a title block.
   shadows.
 - **Path tracing** (optional, with the realistic look): when the view is
   still it refines into a path-traced picture (bounced light, true
-  reflections, soft shadows), on the graphics card, with a compressed wide
-  BVH built by [obvhs](https://crates.io/crates/obvhs).
+  reflections, soft shadows), on the graphics card. When the graphics card
+  has ray-tracing hardware it is used through [wgpu](https://wgpu.rs/)
+  ray queries, on the graphics interface of the running platform: Vulkan
+  (Snapdragon/Adreno, NVIDIA, AMD, Intel), Direct3D 12 (NVIDIA, AMD, Intel)
+  or Metal (Apple Silicon). That is 10–20 times faster than the fallback, a
+  compute-shader path tracer on Direct3D 11 with a compressed wide BVH built
+  by [obvhs](https://crates.io/crates/obvhs) (Windows). The status bar shows
+  which one is drawing, e.g. `GPU · RT · Vulkan · Adreno X2-90 GPU`.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline, and solder joints on the pads of fitted parts
   (concave fillets up each part's leads and end caps, fillets round
@@ -99,7 +105,12 @@ view is drawn on the processor and would be too slow without optimisation.
 
 The program has been developed and tested on Windows. GPUI also supports
 macOS and Linux, but the native open and save dialogs are written for Windows
-only.
+only. On macOS and Linux the view is drawn by the processor renderer; path
+tracing is offered there when the graphics card has ray-tracing hardware
+(Metal on Apple Silicon, Vulkan on Linux), without the realistic look while
+the view moves and without edge lines on the path-traced picture. The release
+workflow builds a macOS (Apple Silicon) version as well; it is not signed, so
+macOS asks for confirmation the first time it is opened.
 
 ## Running
 
@@ -125,6 +136,7 @@ option takes a board, `-` means the example board.
 | `--no-solder` | Start without solder joints on the pads |
 | `--dnp` | Also show parts marked "do not populate", fitted and soldered |
 | `--realistic` | Start with the realistic look (graphics card; with `--export --gpu` too) |
+| `--rt auto\|vulkan\|dx12\|metal\|off` | Graphics interface for hardware ray tracing (default `auto`: a separate graphics card first, then Vulkan or Metal before Direct3D 12); `off` uses the Direct3D 11 path tracer |
 | `--pathtrace [samples]` | Start with path tracing; with `--export`, save a path-traced picture of that many samples (default 128) |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
@@ -165,7 +177,8 @@ on Windows.
 | `src/smooth.rs` | Corner normals for smooth shading of curved surfaces |
 | `src/cluster.rs` | Groups of triangles with bounding boxes for culling, and simplified copies |
 | `src/gpu.rs`, `src/gpu.hlsl` | Direct3D 11 renderer and its shaders (Windows) |
-| `src/gpu_pt.hlsl` | Path tracer (Direct3D 11 compute shader, CWBVH traversal adapted from Tray Racing) |
+| `src/gpu_pt.hlsl` | Fallback path tracer (Direct3D 11 compute shader, CWBVH traversal adapted from Tray Racing) |
+| `src/hwrt.rs`, `src/hwrt.wgsl` | Path tracer on ray-tracing hardware (wgpu ray queries: Vulkan, Direct3D 12, Metal) |
 | `licenses/` | Licences of code adapted from other projects |
 | `src/edges.rs` | Edges for the line drawing styles |
 | `src/texture.rs` | Silkscreen, mask and copper textures with levels of detail |
@@ -195,8 +208,9 @@ Pushing a tag starts the **Release** workflow
 ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on GitHub:
 
 1. it checks that the tag matches `version` in `Cargo.toml` (and stops if not);
-2. it builds the program for Windows x64 and Windows ARM64;
-3. it draws the example board with the x64 build as a quick test;
+2. it builds the program for Windows x64, Windows ARM64 and macOS (Apple
+   Silicon; if that build fails, the Windows release still goes out);
+3. it draws the example board with the x64 and macOS builds as a quick test;
 4. it publishes a GitHub release named after the version, with one zip per
    platform (the program, this README, the changelog and the translation
    files), a `SHA256SUMS.txt` file, and that version's changelog section as
@@ -242,6 +256,7 @@ Technologies or KiCad.
 - [flate2](https://crates.io/crates/flate2): packing the example board into the program
 - [fluent-bundle](https://crates.io/crates/fluent-bundle), [unic-langid](https://crates.io/crates/unic-langid), [sys-locale](https://crates.io/crates/sys-locale): translations and system language
 - [rayon](https://crates.io/crates/rayon): worker thread pool for the processor renderer
+- [wgpu](https://crates.io/crates/wgpu), [pollster](https://crates.io/crates/pollster), [bytemuck](https://crates.io/crates/bytemuck): hardware ray tracing (ray queries on Vulkan, Direct3D 12 and Metal)
 - [obvhs](https://crates.io/crates/obvhs), [glam](https://crates.io/crates/glam): the compressed wide BVH the path tracer traverses on the graphics card; the traversal shader is adapted from [Tray Racing](https://github.com/DGriffin91/tray_racing) (MIT/Apache-2.0, `licenses/tray_racing-LICENSE-MIT.txt`)
 - [windows](https://crates.io/crates/windows): Direct3D 11 for the graphics card renderer
 - [windows-sys](https://crates.io/crates/windows-sys), [raw-window-handle](https://crates.io/crates/raw-window-handle): native dialogs

@@ -51,6 +51,8 @@ Texture2D<uint> src_ids : register(t10);
 Texture2D<float4> ghost_color : register(t11);
 Texture2D<uint> ghost_ids : register(t12);
 Texture2D<float> shadow_map : register(t13);
+// The picture path-traced with ray-tracing hardware (hwrt.rs), BGRA.
+Texture2D<float4> hw_color : register(t18);
 SamplerState smp : register(s0);
 SamplerComparisonState shadow_smp : register(s1);
 
@@ -471,4 +473,9 @@ float4 ps_line(LineOut i) : SV_Target0 {
     // part's edges build up to nearly solid ink; match that look.
     float a = i.alpha >= SOLID ? 1.0 : 1.0 - pow(1.0 - i.alpha, 4.0);
     return float4(ink.rgb, a);
+}
+
+// The picture path-traced with ray-tracing hardware, in place of the colour.
+float4 ps_hw_color(float4 pos : SV_Position) : SV_Target0 {
+    return float4(hw_color.Load(int3(pos.xy, 0)).rgb, 1);
 }

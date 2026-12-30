@@ -173,6 +173,7 @@ impl Camera {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderOptions {
     pub bg_top: [f32; 3],
     pub bg_bottom: [f32; 3],
@@ -225,6 +226,8 @@ pub struct RenderStats {
     pub gpu: bool,
     /// Path-traced samples averaged in this picture (0: not path-traced).
     pub pt_samples: u32,
+    /// Path-traced with the graphics card's ray-tracing hardware (hwrt.rs).
+    pub hw_rt: bool,
     pub threads: usize,
     pub bands: usize,
     /// Triangles in the scene, and pieces that reached the raster stage.

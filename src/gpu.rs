@@ -162,6 +162,7 @@ struct Shaders {
     vs_shadow: ID3D11VertexShader,
     ps_surface_real: ID3D11PixelShader,
     ps_ghost_real: ID3D11PixelShader,
+    ps_hw_color: ID3D11PixelShader,
 }
 
 struct States {
@@ -240,6 +241,10 @@ struct Gpu {
     pt_shaders: Option<Result<PtShaders, String>>,
     pt_scene: Option<PtScene>,
     pt_accum: Option<PtAccum>,
+    /// The picture from hardware ray tracing (hwrt.rs), uploaded: size, texture, view.
+    hw_tex: Option<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    /// Memory for the next hardware ray-traced picture.
+    hw_buf: Vec<u8>,
 }
 
 // Direct3D 11 devices may be used from any thread; the context is only ever
@@ -587,6 +592,7 @@ impl Gpu {
             vs_shadow: vs("vs_shadow")?,
             ps_surface_real: ps("ps_surface_real")?,
             ps_ghost_real: ps("ps_ghost_real")?,
+            ps_hw_color: ps("ps_hw_color")?,
         };
 
         let states = unsafe {
@@ -702,6 +708,8 @@ impl Gpu {
             pt_shaders: None,
             pt_scene: None,
             pt_accum: None,
+            hw_tex: None,
+            hw_buf: Vec::new(),
             device,
             ctx,
         })
@@ -866,6 +874,37 @@ impl Gpu {
         Ok(())
     }
 
+    /// Put the hardware ray-traced picture (BGRA) into a texture the shaders read.
+    fn upload_hw(&mut self, pix: &[u8], w: u32, h: u32) -> R<()> {
+        if !self.hw_tex.as_ref().map(|t| t.0 == w && t.1 == h).unwrap_or(false) {
+            self.hw_tex = None;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex: Option<ID3D11Texture2D> = None;
+            unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.map_err(err)?;
+            let tex = tex.ok_or("no texture")?;
+            let mut srv = None;
+            unsafe { self.device.CreateShaderResourceView(&tex, None, Some(&mut srv)) }.map_err(err)?;
+            self.hw_tex = Some((w, h, tex, srv.ok_or("no view")?));
+        }
+        if let Some((_, _, tex, _)) = &self.hw_tex {
+            if pix.len() >= (w * h * 4) as usize {
+                unsafe { self.ctx.UpdateSubresource(tex, 0, None, pix.as_ptr() as *const _, w * 4, 0) };
+            }
+        }
+        Ok(())
+    }
+
     fn alphas_srv(&mut self, opacity: &Option<Arc<Vec<f32>>>) -> R<(ID3D11ShaderResourceView, u32)> {
         let Some(o) = opacity else { return Ok((self.empty_alphas.clone(), 0)) };
         if o.is_empty() {
@@ -891,7 +930,20 @@ impl Gpu {
         // Path tracing (realistic look, still view) averages its own jittered
         // samples, so the raster underneath (ids, depth) needs no supersampling.
         let mut path_trace = opts.realistic && opts.path_trace && realistic_style;
-        if path_trace {
+        // First choice: the graphics card's ray-tracing hardware (hwrt.rs);
+        // otherwise the path tracer below, on Direct3D 11 compute shaders.
+        let mut hw: Option<u32> = None;
+        if path_trace && crate::hwrt::available() {
+            match crate::hwrt::trace(scene, cam, w, h, opts, std::mem::take(&mut self.hw_buf)) {
+                Ok((pix, n)) => {
+                    self.upload_hw(&pix, w as u32, h as u32)?;
+                    self.hw_buf = pix;
+                    hw = Some(n);
+                }
+                Err(e) => eprintln!("hardware ray tracing: {e}"),
+            }
+        }
+        if path_trace && hw.is_none() {
             if let Err(e) = self.prepare_pt(scene, w.max(1) as u32, h.max(1) as u32) {
                 eprintln!("{e}");
                 path_trace = false;
@@ -1092,7 +1144,19 @@ impl Gpu {
 
             // 3b. Path tracing: more samples added into the running average,
             //     which then replaces the colour (ids and depth stay rasterised).
-            if let (true, Some(Ok(pts)), Some(ps), Some(acc)) = (path_trace, &self.pt_shaders, &self.pt_scene, &self.pt_accum) {
+            if let (true, Some(n), Some((_, _, _, srv))) = (path_trace, hw, &self.hw_tex) {
+                // From the ray-tracing hardware: the averaged picture replaces the colour.
+                ctx.OMSetRenderTargets(Some(&[Some(cur_color.rtv.clone())]), None::<&ID3D11DepthStencilView>);
+                ctx.OMSetDepthStencilState(&stt.depth_off, 0);
+                ctx.OMSetBlendState(&stt.opaque, None, 0xffff_ffff);
+                ctx.PSSetShaderResources(18, Some(&[Some(srv.clone())]));
+                ctx.VSSetShader(&sh.vs_full, None);
+                ctx.PSSetShader(&sh.ps_hw_color, None);
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(18, Some(&[None]));
+                stats.pt_samples = n;
+                stats.hw_rt = true;
+            } else if let (true, Some(Ok(pts)), Some(ps), Some(acc)) = (path_trace, &self.pt_shaders, &self.pt_scene, &self.pt_accum) {
                 let key = PtKey {
                     scene: Arc::as_ptr(scene) as usize,
                     cam: *cam,

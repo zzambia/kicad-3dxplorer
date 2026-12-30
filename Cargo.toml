@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
@@ -10,21 +10,27 @@ name = "kicad-3dxplorer"
 path = "src/main.rs"
 
 [dependencies]
+# Hardware ray tracing for the path tracer (wgpu ray queries): Vulkan or
+# Direct3D 12 on Windows and Linux, Metal on Apple computers.
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
 # Unpacks the example board built into the program (see build.rs).
 flate2 = "1.2"
 fluent-bundle = "0.16"
-glam = "0.34"
 # GPUI-Kit: GPUI + GPUI Component + icons. `test-support` enables capturing
 # the window picture, used by the --screenshot option.
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-obvhs = { version = "0.4", features = ["parallel"] }
 raw-window-handle = "0.6"
 rayon = "1.12.0"
 sys-locale = "0.3"
 unic-langid = "0.9"
 
 [target.'cfg(windows)'.dependencies]
+# The Direct3D 11 path tracer's acceleration structure (CWBVH).
+glam = "0.34"
+obvhs = { version = "0.4", features = ["parallel"] }
 # Direct3D 11 for drawing the 3D view on the graphics card (the same version
 # GPUI uses for its own drawing).
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
