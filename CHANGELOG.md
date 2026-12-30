@@ -25,6 +25,18 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.14.0 — 2026-12-30
+
+### Added
+- Lighting panel over the 3D view (the **Light** button at its top left):
+  choose the kind of light (Studio, Sun, Softbox, Overcast), its strength,
+  and its position by dragging a dot on a round pad (centre = overhead, rim =
+  low, bottom = the viewer's side). It changes the realistic look and both
+  path tracers; changing the light turns the realistic look on.
+- `--light kind,strength,azimuth,elevation` (e.g. `sun,1.2,200,30`) sets the
+  light from the command line, also for `--export`; `--light-panel` opens the
+  panel at start.
+
 ## 0.13.0 — 2026-12-30
 
 ### Added

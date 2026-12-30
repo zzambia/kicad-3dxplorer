@@ -179,6 +179,8 @@ struct RenderKey {
     realistic: bool,
     /// Path-tracing round: a new number asks for more samples on the same view.
     pt: u32,
+    /// The light (kind, strength, position), exactly.
+    light: [u32; 4],
 }
 
 #[derive(Default)]
@@ -369,12 +371,25 @@ struct Viewer {
     /// Without the Direct3D renderer (macOS, Linux): a graphics card with
     /// ray-tracing hardware is there, so path tracing is offered.
     hw_rt: bool,
+    /// The light of the realistic look and path tracing, set with the
+    /// lighting panel over the 3D view.
+    light: render::Lighting,
+    /// The lighting panel is open.
+    light_open: bool,
+    light_slider: Option<Entity<SliderState>>,
+    /// Where the light position pad is in the window, measured while drawing.
+    light_pad: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The light's dot is being dragged.
+    light_drag: bool,
 }
 
 /// The component list never gets shorter than this; the sidebar scrolls instead.
 const LIST_MIN_H: f32 = 220.0;
 /// Height of one row of the component list (all rows are the same height).
 const COMP_ROW_H: f32 = 30.0;
+/// Side of the light position pad, and of the light's dot on it (pixels).
+const LIGHT_PAD: f32 = 112.0;
+const LIGHT_DOT: f32 = 16.0;
 /// Path-traced samples averaged before the window stops refining a still view.
 const PT_TARGET: u32 = 256;
 
@@ -447,6 +462,16 @@ impl Viewer {
             pathtrace: std::env::args().any(|a| a == "--pathtrace"),
             gpu_failed: false,
             hw_rt: !cfg!(windows) && hwrt::available(),
+            // `--light kind,intensity,azimuth,elevation`, `--light-panel`.
+            light: std::env::args()
+                .skip_while(|a| a != "--light")
+                .nth(1)
+                .and_then(|l| render::Lighting::parse(&l))
+                .unwrap_or_default(),
+            light_open: std::env::args().any(|a| a == "--light-panel"),
+            light_slider: None,
+            light_pad: Rc::new(std::cell::Cell::new(None)),
+            light_drag: false,
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
         match file {
@@ -910,6 +935,15 @@ impl Viewer {
     }
 
     fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The light's dot, dragged beyond its pad.
+        if self.light_drag {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.light_from(ev.position, cx);
+            } else {
+                self.light_drag = false;
+            }
+            return;
+        }
         if self.measure_mode && self.drag.as_ref().map(|d| !d.moved).unwrap_or(true) {
             let hover = self.pick3d(ev.position);
             if hover != self.hover {
@@ -944,6 +978,7 @@ impl Viewer {
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.light_drag = false;
         if let Some(d) = self.drag.take() {
             if !d.moved && self.measure_mode {
                 match d.button {
@@ -1088,6 +1123,7 @@ impl Viewer {
         // With the realistic look on, the saved picture has it too (it needs
         // the graphics card; without one the usual look is saved).
         opts.realistic = (self.gpu || self.hw_rt) && self.realistic;
+        opts.light = self.light;
         // Path tracing on: the saved picture is refined to the full sample count.
         opts.path_trace = opts.realistic && self.pathtrace;
         let (scene, details, cam) = (self.scene.clone(), self.detail.clone(), self.cam);
@@ -2033,6 +2069,219 @@ impl Viewer {
             )
     }
 
+    /// A new light: the realistic look comes on (the light is its own), and
+    /// the view is redrawn quickly while it keeps changing.
+    fn set_light(&mut self, n: render::Lighting, cx: &mut Context<Self>) {
+        if n == self.light {
+            return;
+        }
+        self.light = n;
+        if !self.realistic {
+            self.realistic = true;
+            if !cfg!(windows) {
+                self.pathtrace = true;
+            }
+        }
+        self.quick_preview(cx);
+        cx.notify();
+    }
+
+    /// Place the light from a point on the position pad: the angle round the
+    /// centre gives the direction (bottom = the viewer's side), the distance
+    /// from the centre the height (centre = overhead, rim = low).
+    fn light_from(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(b) = self.light_pad.get() else { return };
+        let c = b.center();
+        let half = (f32::from(b.size.width) / 2.0 - LIGHT_DOT / 2.0).max(1.0);
+        let (x, y) = (f32::from(p.x - c.x), f32::from(p.y - c.y));
+        let r = (x * x + y * y).sqrt();
+        let mut n = self.light;
+        n.elevation = (90.0 * (1.0 - (r / half).min(1.0))).max(3.0).round();
+        if r > 2.0 {
+            n.azimuth = (self.cam.yaw + x.atan2(y).to_degrees()).rem_euclid(360.0).round();
+        }
+        self.set_light(n, cx);
+    }
+
+    /// The lighting controls over the 3D view: a button that opens a small
+    /// panel with the kind of light, its strength and a pad for its position.
+    fn render_light_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !(self.gpu || self.hw_rt) {
+            return None;
+        }
+        let theme = cx.theme();
+        // Clicks, drags and the wheel on the panel stay off the 3D view.
+        let base = div()
+            .id("light-panel")
+            .absolute()
+            .top_3()
+            .left_3()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
+        if !self.light_open {
+            return Some(
+                base.child(
+                    Button::new("light-open")
+                        .icon(Lucide::Lightbulb)
+                        .label(t!("light-title"))
+                        .small()
+                        .tooltip(t!("light-tip"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.light_open = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        let l = self.light;
+        let (lit, active) = (self.realistic, theme.primary);
+        let mut kinds = h_flex().gap_1().flex_wrap();
+        for (i, src) in render::LightSource::ALL.into_iter().enumerate() {
+            let (id, icon, label) = match src {
+                render::LightSource::Studio => ("light-studio", Lucide::LampDesk, t!("light-studio")),
+                render::LightSource::Sun => ("light-sun", Lucide::Sun, t!("light-sun")),
+                render::LightSource::Softbox => ("light-softbox", Lucide::Lightbulb, t!("light-softbox")),
+                render::LightSource::Overcast => ("light-overcast", Lucide::Cloud, t!("light-overcast")),
+            };
+            let _ = i;
+            let b = Button::new(id).icon(icon).label(label).xsmall().on_click(cx.listener(move |this, _, _, cx| {
+                let mut n = this.light;
+                n.source = src;
+                this.set_light(n, cx);
+            }));
+            kinds = kinds.child(if l.source == src { b.primary() } else { b.ghost() });
+        }
+
+        // The position pad: the board seen from above, turned with the view.
+        let size = LIGHT_PAD;
+        let c = size / 2.0;
+        let reach = c - LIGHT_DOT / 2.0;
+        let rel = (l.azimuth - self.cam.yaw).to_radians();
+        let r = (90.0 - l.elevation).clamp(0.0, 90.0) / 90.0 * reach;
+        let (dx, dy) = (rel.sin() * r, rel.cos() * r);
+        let ring = |frac: f32| {
+            let rr = reach * frac;
+            div().absolute().left(px(c - rr)).top(px(c - rr)).size(px(2.0 * rr)).rounded_full().border_1().border_color(theme.border)
+        };
+        let cell = self.light_pad.clone();
+        let pad = div()
+            .id("light-pad")
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted)
+            .cursor_pointer()
+            .child(canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
+            .child(ring(2.0 / 3.0))
+            .child(ring(1.0 / 3.0))
+            // The board in the middle, and the viewer at the bottom.
+            .child(div().absolute().left(px(c - 9.0)).top(px(c - 6.0)).w(px(18.0)).h(px(12.0)).rounded_sm().bg(gpui_kit::rgb(0x2f7d46)).border_1().border_color(theme.border))
+            .child(div().absolute().left(px(c - 7.0)).bottom(px(2.0)).child(Icon::new(Lucide::Eye).xsmall().text_color(theme.muted_foreground)))
+            // The light.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(c + dx - LIGHT_DOT / 2.0))
+                    .top(px(c + dy - LIGHT_DOT / 2.0))
+                    .size(px(LIGHT_DOT))
+                    .rounded_full()
+                    .bg(gpui_kit::rgb(0xffc83d))
+                    .border_2()
+                    .border_color(gpui_kit::white())
+                    .shadow_md(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.light_drag = true;
+                    this.light_from(ev.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.light_drag {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        this.light_from(ev.position, cx);
+                    } else {
+                        this.light_drag = false;
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.light_drag = false;
+                    cx.notify();
+                }),
+            );
+
+        let panel = v_flex()
+            .w(px(250.0))
+            .p_3()
+            .gap_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover.opacity(0.94))
+            .shadow_lg()
+            .text_sm()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(h_flex().gap_1p5().items_center().child(Icon::new(Lucide::Lightbulb).small().text_color(if lit { active } else { theme.muted_foreground })).child(div().font_weight(FontWeight::SEMIBOLD).child(t!("light-title"))))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(Button::new("light-reset").icon(Lucide::RotateCcw).xsmall().ghost().tooltip(t!("light-reset")).on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(s) = this.light_slider.clone() {
+                                    s.update(cx, |s, cx| s.set_value(100.0, window, cx));
+                                }
+                                this.set_light(render::Lighting::default(), cx);
+                            })))
+                            .child(Button::new("light-close").icon(Lucide::Close).xsmall().ghost().tooltip(t!("light-close")).on_click(cx.listener(|this, _, _, cx| {
+                                this.light_open = false;
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .child(kinds)
+            .when_some(self.light_slider.clone(), |el, s| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().text_color(theme.muted_foreground).child(t!("light-intensity")))
+                        .child(div().flex_1().child(Slider::new(&s).accessibility_label(t!("light-intensity"))))
+                        .child(div().w(px(40.0)).text_right().child(format!("{:.0}%", l.intensity * 100.0))),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(pad)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .text_xs()
+                            .child(div().text_color(theme.muted_foreground).child(t!("light-position")))
+                            .child(div().child(t!("light-angles", az = format!("{:.0}", l.azimuth), el = format!("{:.0}", l.elevation)))),
+                    ),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t!("light-pad-hint")));
+        Some(base.child(panel).into_any_element())
+    }
+
     fn render_selection(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let i = self.selected?;
         let b = self.board.as_ref()?;
@@ -2174,6 +2423,20 @@ impl Render for Viewer {
             }
         }
 
+        // The lighting panel's strength slider: made once.
+        if self.light_slider.is_none() {
+            let start = self.light.intensity * 100.0;
+            let s = cx.new(|_| SliderState::new().min(0.0).max(200.0).step(5.0).default_value(start));
+            cx.subscribe(&s, |this, _, ev: &SliderEvent, cx| {
+                let (SliderEvent::Change(v) | SliderEvent::Release(v)) = ev;
+                let mut n = this.light;
+                n.intensity = (v.start() / 100.0).clamp(0.0, 2.0);
+                this.set_light(n, cx);
+            })
+            .detach();
+            self.light_slider = Some(s);
+        }
+
         // Follow the system colours while the theme is "Same as system".
         if self.theme_choice == ThemeChoice::System && appearance_is_dark(window) != cx.theme().is_dark() {
             apply_theme(ThemeChoice::System, window, cx);
@@ -2217,6 +2480,7 @@ impl Render for Viewer {
         }
         let use_gpu = self.gpu;
         let realistic = (self.gpu || self.hw_rt) && self.realistic;
+        let light = self.light;
         // Path tracing only while the view is still (quality 2); moving uses
         // the quick rasterised realistic look.
         let pt_on = realistic && self.pathtrace && ss > 1;
@@ -2227,7 +2491,7 @@ impl Render for Viewer {
                 let scale = window.scale_factor();
                 let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as usize;
                 let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as usize;
-                let mut key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu, realistic, pt: 0 };
+                let mut key = RenderKey { w, h, cam, version, highlight, dark, ss, axes, detail, style, vis, gpu: use_gpu, realistic, pt: 0, light: light.bits() };
                 let mut guard = state.borrow_mut();
                 let st = &mut *guard;
                 st.bounds = Some(bounds);
@@ -2275,6 +2539,7 @@ impl Render for Viewer {
                         let mut opts = screen_options(style, dark, ss, scale);
                         opts.realistic = realistic;
                         opts.path_trace = pt_on;
+                        opts.light = light;
                         opts.highlight = highlight;
                         opts.axes = axes;
                         opts.opacity = Some(opacity);
@@ -2393,6 +2658,7 @@ impl Render for Viewer {
             .child(viewport)
             .child(hint)
             .children(self.render_selection(cx))
+            .children(self.render_light_panel(cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_down))
@@ -2743,6 +3009,9 @@ fn export(argv: &[String]) -> bool {
     let mut opts = screen_options(arg_style(argv).unwrap_or(RenderStyle::Solid), false, ss, 1.0);
     opts.axes = true;
     opts.realistic = argv.iter().any(|a| a == "--realistic");
+    if let Some(l) = argv.iter().position(|a| a == "--light").and_then(|i| argv.get(i + 1)).and_then(|l| render::Lighting::parse(l)) {
+        opts.light = l;
+    }
     opts.opacity = Some(v.opacity.clone());
     // `--gpu`: draw it with the graphics card instead (for comparing the two).
     // `--pathtrace [samples]`: the path-traced realistic look (graphics card),
@@ -2963,7 +3232,7 @@ fn main() {
                     win_size = (f32::max(w, 800.0), f32::max(h, 500.0));
                 }
             }
-        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" || a == "--rt" {
+        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" || a == "--rt" || a == "--light" {
             args.next();
         } else if a == "--pathtrace" {
             // Optional sample count (used by --export).
@@ -3045,7 +3314,7 @@ fn main() {
 }
 
 // The standard component icons, plus the few extra ones used by measuring and drawing sheets.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus, Lightbulb, Cloud, LampDesk, RotateCcw]);
 
 struct AppAssets;
 

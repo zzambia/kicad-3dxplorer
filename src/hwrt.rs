@@ -11,7 +11,7 @@
 //! with ray tracing is found, or anything fails, it returns an error and the
 //! caller uses the other path tracer (Direct3D 11) or the usual look.
 
-use crate::render::{v3, Camera, RenderOptions, Scene, DECAL};
+use crate::render::{Camera, RenderOptions, Scene, DECAL};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
@@ -37,6 +37,8 @@ struct FrameU {
     bg_bottom: [f32; 4],
     u: [u32; 4],
     v: [u32; 4],
+    light: [f32; 4],
+    env: [f32; 4],
 }
 
 /// One corner: position, uv, corner normal (8 numbers, as in hwrt.wgsl).
@@ -81,6 +83,7 @@ struct Key {
     opacity: usize,
     highlight: Option<u32>,
     bg: [u32; 6],
+    light: [u32; 4],
 }
 
 struct Accum {
@@ -529,7 +532,8 @@ impl Rt {
         let ortho = (hf / 2.0) / (cam.dist * half);
         let fill = (b.right * 0.6 - b.fwd * 0.5 - b.up * 0.2).norm();
         let side = if b.eye.z >= scene.center.z { 1.0f32 } else { -1.0 };
-        let key = v3(-0.35, 0.45, 0.82 * side).norm();
+        let key = opts.light.dir(side);
+        let (light, env) = opts.light.shader();
         let ext = scene.radius * 1.3 + 2.0;
         let v4 = |v: crate::render::V3, w: f32| [v.x, v.y, v.z, w];
         let bounces = std::env::var("KX_PT_BOUNCES").ok().and_then(|b| b.parse().ok()).unwrap_or(BOUNCES);
@@ -544,6 +548,8 @@ impl Rt {
             bg_bottom: [opts.bg_bottom[0], opts.bg_bottom[1], opts.bg_bottom[2], 0.0],
             u: [0, bounces, opts.highlight.unwrap_or(u32::MAX), n_obj],
             v: [w as u32, h as u32, std::env::var("KX_RT_VIEW").ok().and_then(|v| v.parse().ok()).unwrap_or(0), 0],
+            light,
+            env,
         };
         let key_now = Key {
             scene: Arc::as_ptr(scene) as usize,
@@ -553,6 +559,7 @@ impl Rt {
             opacity: opts.opacity.as_ref().map(|o| Arc::as_ptr(o) as usize).unwrap_or(0),
             highlight: opts.highlight,
             bg: [opts.bg_top[0].to_bits(), opts.bg_top[1].to_bits(), opts.bg_top[2].to_bits(), opts.bg_bottom[0].to_bits(), opts.bg_bottom[1].to_bits(), opts.bg_bottom[2].to_bits()],
+            light: opts.light.bits(),
         };
 
         let sc = self.scene.as_ref().ok_or("no scene")?;

@@ -221,3 +221,17 @@ comp-status = { $hidden } masqués · { $faded } transparents
 sel-visible = Visible
 sel-opacity = Opacité
 sel-isolate = Afficher seulement celui-ci
+
+## Panneau d'éclairage sur la vue 3D
+light-title = Lumière
+light-tip = Changer la lumière du rendu réaliste et du lancer de chemins
+light-studio = Studio
+light-sun = Soleil
+light-softbox = Boîte à lumière
+light-overcast = Couvert
+light-intensity = Intensité
+light-position = Position
+light-angles = Direction { $az }°, hauteur { $el }°
+light-pad-hint = Faites glisser le point : centre = au-dessus, bord = rasant, en bas = de votre côté
+light-reset = Revenir à la lumière habituelle
+light-close = Fermer

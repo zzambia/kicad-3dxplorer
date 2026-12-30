@@ -221,3 +221,17 @@ comp-status = { $hidden } ausgeblendet · { $faded } durchscheinend
 sel-visible = Sichtbar
 sel-opacity = Deckkraft
 sel-isolate = Nur dieses zeigen
+
+## Lichtfeld über der 3D-Ansicht
+light-title = Licht
+light-tip = Das Licht der realistischen Darstellung und der Pfadverfolgung ändern
+light-studio = Studio
+light-sun = Sonne
+light-softbox = Softbox
+light-overcast = Bewölkt
+light-intensity = Stärke
+light-position = Position
+light-angles = Richtung { $az }°, Höhe { $el }°
+light-pad-hint = Punkt ziehen: Mitte = von oben, Rand = flach, unten = von Ihrer Seite
+light-reset = Zurück zum üblichen Licht
+light-close = Schließen

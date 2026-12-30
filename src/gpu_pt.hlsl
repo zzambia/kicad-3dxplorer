@@ -304,10 +304,10 @@ void cs_trace(uint3 id : SV_DispatchThreadID) {
             }
             float3 V = -rd;
             // The key light: a small disc, for soft shadows.
-            float3 L = normalize(real_light.xyz + tangent_to_world(real_light.xyz, float3((rnd(s) - 0.5) * 0.06, (rnd(s) - 0.5) * 0.06, 0)));
+            float3 L = normalize(real_light.xyz + tangent_to_world(real_light.xyz, float3((rnd(s) - 0.5) * light_col.w, (rnd(s) - 0.5) * light_col.w, 0)));
             if (dot(h.ng, L) > 0) {
                 Hit sh;
-                if (!next_surface(h.p + h.ng * 2e-4, L, 1e6, s, sh)) radiance += through * brdf_eval(h, V, L) * saturate(dot(h.n, L)) * 3.2;
+                if (!next_surface(h.p + h.ng * 2e-4, L, 1e6, s, sh)) radiance += through * brdf_eval(h, V, L) * saturate(dot(h.n, L)) * light_col.rgb;
             }
             // A little light from the viewer's side, as in the raster look.
             radiance += through * (1 - h.metal) * h.albedo * saturate(dot(h.n, fill_cy.xyz)) * 0.25;

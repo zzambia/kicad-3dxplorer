@@ -27,6 +27,8 @@ cbuffer Frame : register(b0) {
     float4 sh_f;         // light's forward (into the scene) xyz, 1 / (2 half extent)
     float4 sh_c;         // scene centre xyz, studio side (+1 above, -1 below)
     uint4 pt0;           // path tracing: seed, samples in this pass, bounces
+    float4 light_col;    // key light colour x strength, its angular size
+    float4 env;          // surroundings: brightness, soft boxes, outdoor sky (0..1)
 };
 
 static const float SOLID = 0.995;
@@ -248,7 +250,10 @@ float key_visibility(float3 wp, float3 n) {
 float3 sky(float3 dir) {
     float up = dir.z * sh_c.w;
     float3 horizon = float3(0.50, 0.52, 0.56);
-    return up >= 0 ? lerp(horizon, float3(0.95, 0.96, 1.0), saturate(up)) : lerp(horizon * 0.8, float3(0.12, 0.12, 0.13), saturate(-up * 2.5));
+    float3 c = up >= 0 ? lerp(horizon, float3(0.95, 0.96, 1.0), saturate(up)) : lerp(horizon * 0.8, float3(0.12, 0.12, 0.13), saturate(-up * 2.5));
+    // Outdoors: a bluer sky above, warmer ground below.
+    c = lerp(c, c * (up >= 0 ? float3(0.62, 0.80, 1.20) : float3(1.05, 0.95, 0.80)), env.z);
+    return c * env.x;
 }
 
 float3 studio(float3 dir, float rough) {
@@ -259,13 +264,16 @@ float3 studio(float3 dir, float rough) {
     key.z *= sh_c.w;
     float3 s2 = normalize(float3(0.70, -0.40, 0.58));
     float fade = 1 - rough * 0.7;
-    c += 5.0 * fade * smoothstep(1 - w, 1 - w * 0.25, dot(dir, key));
-    c += 2.5 * fade * smoothstep(1 - w, 1 - w * 0.25, dot(dir, s2));
+    // The key light as shiny things see it: larger for a soft box, a small
+    // bright disc for the sun.
+    float wk = w + max(0, light_col.w - 0.06) * 0.8;
+    c += 5.0 / 3.2 * light_col.rgb * fade * smoothstep(1 - wk, 1 - wk * 0.25, dot(dir, key));
+    c += 2.5 * env.y * fade * smoothstep(1 - w, 1 - w * 0.25, dot(dir, s2));
     // A strip light all round, low over the horizon: the bright rim that
     // sloping solder fillets and bent leads catch.
     float up = dir.z;
     float soft = 0.03 + rough * 0.35;
-    c += 2.2 * fade * smoothstep(0.16 - soft, 0.16, up) * (1 - smoothstep(0.30, 0.30 + soft, up));
+    c += 2.2 * env.y * fade * smoothstep(0.16 - soft, 0.16, up) * (1 - smoothstep(0.30, 0.30 + soft, up));
     return c;
 }
 
@@ -296,7 +304,7 @@ float3 shade_real(float3 albedo_srgb, float metal, float rough, float3 wp, float
     float G = (NdotL / (NdotL * (1 - k) + k)) * (NdotV / (NdotV * (1 - k) + k));
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metal);
     float3 F = F0 + (1 - F0) * pow(1 - saturate(dot(V, H)), 5);
-    const float KEY = 3.2;
+    float3 KEY = light_col.rgb;
     float3 spec = D * F * G / (4 * NdotL * NdotV + 1e-4) * NdotL * vis * KEY;
     float3 diff = (1 - F) * (1 - metal) * albedo / PI * NdotL * vis * KEY;
     // Light from the whole studio: diffuse from the sky round the normal,

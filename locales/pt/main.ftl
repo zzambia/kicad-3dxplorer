@@ -221,3 +221,17 @@ comp-status = { $hidden } ocultos · { $faded } transparentes
 sel-visible = Visível
 sel-opacity = Opacidade
 sel-isolate = Mostrar só este
+
+## Painel de luz sobre a vista 3D
+light-title = Luz
+light-tip = Mudar a luz do aspeto realista e do path tracing
+light-studio = Estúdio
+light-sun = Sol
+light-softbox = Softbox
+light-overcast = Nublado
+light-intensity = Intensidade
+light-position = Posição
+light-angles = Direção { $az }°, altura { $el }°
+light-pad-hint = Arraste o ponto: centro = por cima, borda = rasante, em baixo = do seu lado
+light-reset = Voltar à luz habitual
+light-close = Fechar

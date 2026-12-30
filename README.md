@@ -49,6 +49,11 @@ export pictures or an A4 drawing sheet with a title block.
   compute-shader path tracer on Direct3D 11 with a compressed wide BVH built
   by [obvhs](https://crates.io/crates/obvhs) (Windows). The status bar shows
   which one is drawing, e.g. `GPU · RT · Vulkan · Adreno X2-90 GPU`.
+- **Lighting**: a **Light** button over the 3D view opens a small panel to
+  choose the kind of light (studio, sun, soft box, overcast sky), its
+  strength, and its position, by dragging a dot on a round pad: the centre is
+  straight above the board, the rim is low over the horizon, and the bottom of
+  the pad is the viewer's side. It lights the realistic look and path tracing.
 - **Board look**: silkscreen, solder mask in six colours, copper, holes,
   vias and the board outline, and solder joints on the pads of fitted parts
   (concave fillets up each part's leads and end caps, fillets round
@@ -138,6 +143,8 @@ option takes a board, `-` means the example board.
 | `--realistic` | Start with the realistic look (graphics card; with `--export --gpu` too) |
 | `--rt auto\|vulkan\|dx12\|metal\|off` | Graphics interface for hardware ray tracing (default `auto`: a separate graphics card first, then Vulkan or Metal before Direct3D 12); `off` uses the Direct3D 11 path tracer |
 | `--pathtrace [samples]` | Start with path tracing; with `--export`, save a path-traced picture of that many samples (default 128) |
+| `--light <kind>,<strength>,<azimuth>,<elevation>` | Light of the realistic look and path tracing: `studio`, `sun`, `softbox` or `overcast`, strength (1 = normal, up to 2), direction and height in degrees, e.g. `sun,1.2,200,30` (also with `--export`) |
+| `--light-panel` | Open the lighting panel at start |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |

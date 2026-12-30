@@ -173,6 +173,94 @@ impl Camera {
     }
 }
 
+/// Kind of light of the realistic look and the path tracers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LightSource {
+    /// A photo studio: a key light with soft boxes and a bright surround.
+    Studio,
+    /// Direct sunshine under a blue sky: warm light, crisp shadows.
+    Sun,
+    /// One large soft box: very soft shadows, broad reflections.
+    Softbox,
+    /// A cloudy sky: light from everywhere, almost no shadows.
+    Overcast,
+}
+
+impl LightSource {
+    pub const ALL: [LightSource; 4] = [LightSource::Studio, LightSource::Sun, LightSource::Softbox, LightSource::Overcast];
+
+    pub fn parse(s: &str) -> Option<LightSource> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "studio" => Some(LightSource::Studio),
+            "sun" => Some(LightSource::Sun),
+            "softbox" => Some(LightSource::Softbox),
+            "overcast" | "cloudy" => Some(LightSource::Overcast),
+            _ => None,
+        }
+    }
+}
+
+/// The light of the realistic look and the path tracers: its kind, its
+/// strength (1 = normal) and where it is (degrees: azimuth round the board
+/// from +x towards +y, elevation above the board).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lighting {
+    pub source: LightSource,
+    pub intensity: f32,
+    pub azimuth: f32,
+    pub elevation: f32,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        // The light the realistic look always had: up and to the back left.
+        Lighting { source: LightSource::Studio, intensity: 1.0, azimuth: 128.0, elevation: 55.0 }
+    }
+}
+
+impl Lighting {
+    /// Direction towards the light. `side` is +1 when the board is seen from
+    /// above, -1 from below: the light then lights the side in view.
+    pub fn dir(&self, side: f32) -> V3 {
+        let (a, e) = (self.azimuth.to_radians(), self.elevation.clamp(1.0, 90.0).to_radians());
+        v3(e.cos() * a.cos(), e.cos() * a.sin(), e.sin() * side)
+    }
+
+    /// Shader constants: key light colour times strength, with its angular
+    /// size; and the surroundings: brightness, soft boxes, outdoor sky (0..1).
+    pub fn shader(&self) -> ([f32; 4], [f32; 4]) {
+        let i = self.intensity.clamp(0.0, 3.0);
+        let around = 0.5 + 0.5 * i;
+        let (col, k, size, env) = match self.source {
+            LightSource::Studio => ([1.0, 1.0, 1.0], 3.2, 0.06, [1.0, 1.0, 0.0]),
+            LightSource::Sun => ([1.0, 0.88, 0.70], 4.6, 0.012, [0.6, 0.0, 1.0]),
+            LightSource::Softbox => ([1.0, 1.0, 1.0], 2.9, 0.35, [0.75, 1.3, 0.0]),
+            LightSource::Overcast => ([0.95, 0.97, 1.0], 0.6, 0.8, [1.7, 0.25, 0.0]),
+        };
+        let key = [col[0] * k * i, col[1] * k * i, col[2] * k * i, size];
+        let env = [env[0] * around, env[1], env[2], 0.0];
+        (key, env)
+    }
+
+    /// The numbers, exactly, for telling pictures apart.
+    pub fn bits(&self) -> [u32; 4] {
+        [self.source as u32, self.intensity.to_bits(), self.azimuth.to_bits(), self.elevation.to_bits()]
+    }
+
+    /// `kind,intensity,azimuth,elevation` (e.g. `sun,1.2,200,30`); missing
+    /// numbers keep their default.
+    pub fn parse(s: &str) -> Option<Lighting> {
+        let mut l = Lighting::default();
+        let mut parts = s.split(',');
+        l.source = LightSource::parse(parts.next()?)?;
+        let mut num = |d: f32| parts.next().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(d);
+        l.intensity = num(l.intensity).clamp(0.0, 3.0);
+        l.azimuth = num(l.azimuth).rem_euclid(360.0);
+        l.elevation = num(l.elevation).clamp(2.0, 90.0);
+        Some(l)
+    }
+}
+
 #[derive(Clone)]
 pub struct RenderOptions {
     pub bg_top: [f32; 3],
@@ -197,11 +285,13 @@ pub struct RenderOptions {
     /// With the realistic look: path-trace the picture, adding samples to the
     /// previous ones while nothing changes (graphics card only).
     pub path_trace: bool,
+    /// The light of the realistic look and the path tracers.
+    pub light: Lighting,
 }
 
 impl RenderOptions {
     pub fn new(bg_top: [f32; 3], bg_bottom: [f32; 3], supersample: usize) -> Self {
-        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false, realistic: false, path_trace: false }
+        RenderOptions { bg_top, bg_bottom, highlight: None, supersample, axes: false, style: RenderStyle::Solid, ink: [0.08, 0.09, 0.11], line_width: 1.0, opacity: None, lod: false, realistic: false, path_trace: false, light: Lighting::default() }
     }
 }
 

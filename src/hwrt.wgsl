@@ -18,6 +18,8 @@ struct Frame {
     bg_bottom: vec4f,  // background bottom rgb
     u: vec4u,          // seed, bounces, highlighted object (0xffffffff none), objects with an opacity
     v: vec4u,          // width, height, developer view (0 = none)
+    light: vec4f,      // key light colour x strength, its angular size
+    env: vec4f,        // surroundings: brightness, soft boxes, outdoor sky (0..1)
 }
 
 @group(0) @binding(0) var tlas: acceleration_structure;
@@ -54,8 +56,18 @@ fn gold_like(c: vec3f) -> bool { return c.r > 0.55 && c.g > 0.40 && c.b < 0.50 &
 fn sky(dir: vec3f) -> vec3f {
     let up = dir.z * fr.bg_top.w;
     let horizon = vec3f(0.50, 0.52, 0.56);
-    if (up >= 0.0) { return mix(horizon, vec3f(0.95, 0.96, 1.0), clamp(up, 0.0, 1.0)); }
-    return mix(horizon * 0.8, vec3f(0.12, 0.12, 0.13), clamp(-up * 2.5, 0.0, 1.0));
+    var c: vec3f;
+    var tint: vec3f;
+    if (up >= 0.0) {
+        c = mix(horizon, vec3f(0.95, 0.96, 1.0), clamp(up, 0.0, 1.0));
+        tint = vec3f(0.62, 0.80, 1.20);
+    } else {
+        c = mix(horizon * 0.8, vec3f(0.12, 0.12, 0.13), clamp(-up * 2.5, 0.0, 1.0));
+        tint = vec3f(1.05, 0.95, 0.80);
+    }
+    // Outdoors: a bluer sky above, warmer ground below.
+    c = mix(c, c * tint, fr.env.z);
+    return c * fr.env.x;
 }
 
 // The studio with its soft boxes and strip light, as shiny metal sees it.
@@ -68,11 +80,12 @@ fn studio(dir_in: vec3f, rough: f32) -> vec3f {
     key.z *= fr.bg_top.w;
     let s2 = normalize(vec3f(0.70, -0.40, 0.58));
     let fade = 1.0 - rough * 0.7;
-    c += 5.0 * fade * smoothstep(1.0 - w, 1.0 - w * 0.25, dot(dir, key));
-    c += 2.5 * fade * smoothstep(1.0 - w, 1.0 - w * 0.25, dot(dir, s2));
+    let wk = w + max(0.0, fr.light.w - 0.06) * 0.8;
+    c += 5.0 / 3.2 * fr.light.rgb * fade * smoothstep(1.0 - wk, 1.0 - wk * 0.25, dot(dir, key));
+    c += 2.5 * fr.env.y * fade * smoothstep(1.0 - w, 1.0 - w * 0.25, dot(dir, s2));
     let up = dir.z;
     let soft = 0.03 + rough * 0.35;
-    c += 2.2 * fade * smoothstep(0.16 - soft, 0.16, up) * (1.0 - smoothstep(0.30, 0.30 + soft, up));
+    c += 2.2 * fr.env.y * fade * smoothstep(0.16 - soft, 0.16, up) * (1.0 - smoothstep(0.30, 0.30 + soft, up));
     return c;
 }
 
@@ -293,7 +306,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         }
         let V = -rd;
         // The key light: a small disc, for soft shadows.
-        let L = normalize(fr.key.xyz + tangent_to_world(fr.key.xyz, vec3f((rnd(&s) - 0.5) * 0.06, (rnd(&s) - 0.5) * 0.06, 0.0)));
+        let L = normalize(fr.key.xyz + tangent_to_world(fr.key.xyz, vec3f((rnd(&s) - 0.5) * fr.light.w, (rnd(&s) - 0.5) * fr.light.w, 0.0)));
         if (dot(h.ng, L) > 0.0) {
             // The shadow ray, passing through what a ray passes through.
             var lit = true;
@@ -313,7 +326,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
                 st = sh.t + max(1e-4, sh.t * 1e-5);
             }
             if (lit) {
-                radiance += through * brdf_eval(h, V, L) * clamp(dot(h.n, L), 0.0, 1.0) * 3.2;
+                radiance += through * brdf_eval(h, V, L) * clamp(dot(h.n, L), 0.0, 1.0) * fr.light.rgb;
             }
         }
         // A little light from the viewer's side, as in the raster look.

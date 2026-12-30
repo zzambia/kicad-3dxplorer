@@ -223,3 +223,17 @@ comp-status = { $hidden } hidden · { $faded } see-through
 sel-visible = Visible
 sel-opacity = Opacity
 sel-isolate = Show only this
+
+## Lighting panel over the 3D view
+light-title = Light
+light-tip = Change the light of the realistic look and path tracing
+light-studio = Studio
+light-sun = Sun
+light-softbox = Softbox
+light-overcast = Overcast
+light-intensity = Strength
+light-position = Position
+light-angles = Direction { $az }°, height { $el }°
+light-pad-hint = Drag the dot: centre = overhead, edge = low, bottom = your side
+light-reset = Back to the usual light
+light-close = Close

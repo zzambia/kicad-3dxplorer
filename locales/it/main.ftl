@@ -221,3 +221,17 @@ comp-status = { $hidden } nascosti · { $faded } trasparenti
 sel-visible = Visibile
 sel-opacity = Opacità
 sel-isolate = Mostra solo questo
+
+## Pannello luce sopra la vista 3D
+light-title = Luce
+light-tip = Cambia la luce dell'aspetto realistico e del path tracing
+light-studio = Studio
+light-sun = Sole
+light-softbox = Softbox
+light-overcast = Nuvoloso
+light-intensity = Intensità
+light-position = Posizione
+light-angles = Direzione { $az }°, altezza { $el }°
+light-pad-hint = Trascina il punto: centro = dall'alto, bordo = radente, in basso = dal tuo lato
+light-reset = Torna alla luce consueta
+light-close = Chiudi

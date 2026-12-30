@@ -59,6 +59,8 @@ struct FrameCb {
     sh_f: [f32; 4],
     sh_c: [f32; 4],
     pt0: [u32; 4],
+    light_col: [f32; 4],
+    env: [f32; 4],
 }
 
 /// The path tracer's shaders (compiled the first time it is used).
@@ -89,6 +91,7 @@ struct PtKey {
     highlight: Option<u32>,
     style: u32,
     bg: [u32; 6],
+    light: [u32; 4],
 }
 
 struct PtAccum {
@@ -113,7 +116,7 @@ const SHADOW_SIZE: u32 = 4096;
 struct ShadowMap {
     srv: ID3D11ShaderResourceView,
     dsv: ID3D11DepthStencilView,
-    key: Option<(usize, i32, usize)>,
+    key: Option<(usize, i32, usize, [u32; 4])>,
 }
 
 #[repr(C)]
@@ -1024,7 +1027,8 @@ impl Gpu {
         let mut shadow_key = None;
         if realistic {
             let side = if b.eye.z >= scene.center.z { 1.0f32 } else { -1.0 };
-            let l = crate::render::v3(-0.35, 0.45, 0.82 * side).norm();
+            let l = opts.light.dir(side);
+            (cbd.light_col, cbd.env) = opts.light.shader();
             let lf = -l;
             let helper = if lf.x.abs() < 0.9 { crate::render::v3(1.0, 0.0, 0.0) } else { crate::render::v3(0.0, 1.0, 0.0) };
             let lr = lf.cross(helper).norm();
@@ -1036,7 +1040,7 @@ impl Gpu {
             cbd.sh_f = v4(lf, 1.0 / (2.0 * ext));
             cbd.sh_c = v4(scene.center, side);
             let alpha_ptr = opts.opacity.as_ref().map(|o| Arc::as_ptr(o) as usize).unwrap_or(0);
-            shadow_key = Some((Arc::as_ptr(scene) as usize, side as i32, alpha_ptr));
+            shadow_key = Some((Arc::as_ptr(scene) as usize, side as i32, alpha_ptr, [0, 0, opts.light.azimuth.to_bits(), opts.light.elevation.to_bits()]));
             if self.shadow.is_none() {
                 self.shadow = Some(shadow_map(&self.device, SHADOW_SIZE)?);
             }
@@ -1166,6 +1170,7 @@ impl Gpu {
                     highlight: opts.highlight,
                     style,
                     bg: [opts.bg_top[0].to_bits(), opts.bg_top[1].to_bits(), opts.bg_top[2].to_bits(), opts.bg_bottom[0].to_bits(), opts.bg_bottom[1].to_bits(), opts.bg_bottom[2].to_bits()],
+                    light: opts.light.bits(),
                 };
                 let fresh = acc.key != Some(key);
                 if fresh {
