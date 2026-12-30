@@ -345,6 +345,8 @@ struct Viewer {
     /// Footprint indices in list order, and the list's scroll position. Only
     /// the rows in view are built, so a long list costs nothing while turning.
     comp_order: Rc<Vec<usize>>,
+    /// Width of the component list's reference column, in pixels.
+    ref_w: f32,
     comp_scroll: UniformListScrollHandle,
     /// Bottom edge of the sidebar in the window, measured while drawing.
     sidebar_bottom: Rc<std::cell::Cell<f32>>,
@@ -421,6 +423,7 @@ impl Viewer {
             overlay_ver: 0,
             list_h: Rc::new(std::cell::Cell::new(380.0)),
             comp_order: Rc::new(Vec::new()),
+            ref_w: 52.0,
             comp_scroll: UniformListScrollHandle::new(),
             gpu: cfg!(windows) && !std::env::args().any(|a| a == "--cpu"),
             gpu_failed: false,
@@ -433,7 +436,7 @@ impl Viewer {
         v
     }
 
-    /// The example board (CM5 MINIMA, see example.rs); if it cannot be
+    /// The example board (Tiny Tapeout demo board, see example.rs); if it cannot be
     /// unpacked, the small board drawn by sample.rs.
     fn load_sample(&mut self) {
         if let Some(path) = example::board_path() {
@@ -493,8 +496,17 @@ impl Viewer {
         self.slider_for = None;
         self.update_opacity();
         // The component list's order (R1, R2, R10…), sorted once per board.
-        let mut order: Vec<usize> = (0..board.footprints.len()).collect();
+        // Artwork placed as a footprint (logos, text labels) has no pads and
+        // no 3D model: it is part of the board's printing, not a component.
+        let mut order: Vec<usize> = (0..board.footprints.len()).filter(|&i| {
+            let f = &board.footprints[i];
+            !(f.pads.is_empty() && f.models.is_empty())
+        }).collect();
         order.sort_by_cached_key(|&i| natural_key(&board.footprints[i].reference));
+        // Reference column: wide enough for this board's references (within
+        // limits); longer ones end in an ellipsis.
+        let longest = order.iter().map(|&i| board.footprints[i].reference.chars().count()).max().unwrap_or(0);
+        self.ref_w = (longest as f32 * 8.2 + 6.0).clamp(52.0, 104.0);
         self.comp_order = Rc::new(order);
         self.board = Some(Arc::new(board));
         self.selected = None;
@@ -1524,6 +1536,7 @@ impl Viewer {
         let eye_tip: SharedString = t!("comp-eye-tip").into();
         let bottom: SharedString = t!("tag-bottom").into();
         let order = self.comp_order.clone();
+        let ref_w = self.ref_w;
         order[range.start.min(order.len())..range.end.min(order.len())]
             .iter()
             .map(|&i| {
@@ -1544,7 +1557,16 @@ impl Viewer {
                     .when(sel, |d| d.bg(theme.list_active))
                     .hover(|d| d.bg(theme.list_hover))
                     .when(hidden, |d| d.opacity(0.45))
-                    .child(div().w(px(52.0)).flex_none().font_weight(FontWeight::SEMIBOLD).child(fp.reference.clone()))
+                    .child(
+                        div()
+                            .w(px(ref_w))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(fp.reference.clone()),
+                    )
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme.muted_foreground).child(fp.value.clone()))
                     .when(fp.back, |d| d.child(Tag::secondary().xsmall().child(bottom.clone())))
                     .when(!hidden && alpha < 0.995, |d| d.child(div().text_xs().text_color(theme.muted_foreground).child(format!("{:.0}%", alpha * 100.0))))
@@ -1675,7 +1697,7 @@ impl Viewer {
                 .child(info_row(t!("info-size"), format!("{:.1} × {:.1} mm", b.bbox.w(), b.bbox.h()), cx))
                 .child(info_row(t!("info-thickness"), format!("{:.2} mm", b.thickness), cx))
                 .child(info_row(t!("info-layers"), b.copper_layers.max(1).to_string(), cx))
-                .child(info_row(t!("info-components"), b.footprints.len().to_string(), cx))
+                .child(info_row(t!("info-components"), self.comp_order.len().to_string(), cx))
                 .child(info_row(t!("info-tracks"), b.track_count.to_string(), cx))
                 .child(info_row(t!("info-vias"), format!("{} / {}", b.vias.len(), holes), cx))
                 .child(info_row(t!("info-models"), t!("info-models-value", loaded = loaded, total = with_models), cx));
@@ -1684,7 +1706,7 @@ impl Viewer {
             }
         }
 
-        let count = self.board.as_ref().map(|b| b.footprints.len()).unwrap_or(0);
+        let count = self.comp_order.len();
         // Only the rows in view are built (see `component_rows`).
         let list = uniform_list("components", self.comp_order.len(), cx.processor(|this: &mut Viewer, range: std::ops::Range<usize>, _window, cx| this.component_rows(range, cx)))
             .track_scroll(&self.comp_scroll)
@@ -1885,7 +1907,8 @@ impl Viewer {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().text_lg().font_weight(FontWeight::BOLD).child(fp.reference.clone()))
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_lg().font_weight(FontWeight::BOLD).child(fp.reference.clone()))
                         .child(Button::new("close-sel").label(t!("sel-close")).xsmall().ghost().on_click(cx.listener(|this, _, _, cx| {
                             this.selected = None;
                             cx.notify();

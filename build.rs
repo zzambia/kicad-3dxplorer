@@ -3,14 +3,14 @@
 //!   Explorer, the taskbar and Alt+Tab show it. GPUI loads the window icon
 //!   from resource number 1, which is the number `set_icon` uses. The icon is
 //!   drawn by tools/make_icon.py;
-//! - packs the example board (assets/sample/CM5_MINIMA_REV3) into one
+//! - packs the example board (assets/sample/tinytapeout-demo) into one
 //!   compressed file that the program carries and unpacks when it is opened
 //!   (src/example.rs).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const EXAMPLE: &str = "assets/sample/CM5_MINIMA_REV3";
+const EXAMPLE: &str = "assets/sample/tinytapeout-demo";
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon/app.ico");

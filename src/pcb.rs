@@ -168,6 +168,8 @@ pub struct Footprint {
     pub back: bool,
     pub pads: Vec<Pad>,
     pub models: Vec<Model3d>,
+    /// 3D models the designer hid: the part is meant to show no body.
+    pub hidden_models: usize,
     /// Body rectangle in footprint-local coordinates (min, max).
     pub body: Option<(P, P)>,
     pub through_hole: bool,
@@ -586,6 +588,7 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
         back,
         pads: Vec::new(),
         models: Vec::new(),
+        hidden_models: 0,
         body: None,
         through_hole: false,
         board_only: false,
@@ -636,6 +639,7 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
             }
             "model" => {
                 if is_hidden(c) {
+                    fp.hidden_models += 1;
                     continue;
                 }
                 let mut offset = xyz(c.child("offset"), 0.0);
@@ -669,7 +673,9 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
     if !fp.through_hole {
         fp.through_hole = fp.pads.iter().any(|p| p.drill.is_some() && p.plated);
     }
-    fp.body = if fab.valid && fab.w() > 0.05 && fab.h() > 0.05 {
+    // The fabrication outline, if it really is one: some libraries only put a
+    // pin-1 dot there, which would make a needle-thin stand-in body.
+    fp.body = if fab.valid && fab.w() > 0.25 && fab.h() > 0.25 {
         Some((fab.min, fab.max))
     } else if crt.valid && crt.w() > 0.6 && crt.h() > 0.6 {
         Some(((crt.min.0 + 0.25, crt.min.1 + 0.25), (crt.max.0 - 0.25, crt.max.1 - 0.25)))

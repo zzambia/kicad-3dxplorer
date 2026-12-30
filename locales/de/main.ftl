@@ -55,7 +55,7 @@ menu-look = Darstellung
 menu-help = Hilfe
 file-open = Platine oder Projekt öffnen…
 file-reload = Neu laden
-file-sample = Beispielplatine öffnen (CM5 MINIMA)
+file-sample = Beispielplatine öffnen (Tiny Tapeout)
 file-save-image = Bild der Ansicht speichern…
 file-save-image-2x = Bild in hoher Auflösung speichern (2×)…
 file-sheet-header = A4-Blatt mit Schriftfeld (PDF, PNG oder JPG)
@@ -85,8 +85,8 @@ help-wheel = Mausrad: vergrößern / verkleinern
 help-double = Doppelklick: auf ein Bauteil zentrieren
 help-measure-click = Klick: erster Punkt, dann zweiter Punkt
 help-measure-cancel = Rechte Taste: begonnenen Punkt verwerfen
-help-example-credit = Beispielplatine: CM5 MINIMA von Pierluigi Colangeli
-help-example-licence = Offene Hardware, CERN-OHL-S-2.0
+help-example-credit = Beispielplatine: Tiny-Tapeout-4+-Demoboard von Pat Deegan
+help-example-licence = Lizenz: Apache 2.0
 
 ## Werkzeugleiste
 

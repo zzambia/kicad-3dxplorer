@@ -55,7 +55,7 @@ menu-look = Apparence
 menu-help = Aide
 file-open = Ouvrir une carte ou un projet…
 file-reload = Recharger
-file-sample = Ouvrir la carte d'exemple (CM5 MINIMA)
+file-sample = Ouvrir la carte d'exemple (Tiny Tapeout)
 file-save-image = Enregistrer une image de la vue…
 file-save-image-2x = Enregistrer une image haute résolution (2×)…
 file-sheet-header = Planche A4 avec cartouche (PDF, PNG ou JPG)
@@ -85,8 +85,8 @@ help-wheel = Molette : zoom avant / arrière
 help-double = Double-clic : centrer sur un composant
 help-measure-click = Clic : premier point, puis second point
 help-measure-cancel = Bouton droit : annuler le point commencé
-help-example-credit = Carte d'exemple : CM5 MINIMA de Pierluigi Colangeli
-help-example-licence = Matériel libre, CERN-OHL-S-2.0
+help-example-credit = Carte d'exemple : carte de démo Tiny Tapeout 4+ de Pat Deegan
+help-example-licence = Licence : Apache 2.0
 
 ## Barre d'outils
 

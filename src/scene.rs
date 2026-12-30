@@ -163,6 +163,11 @@ fn led_color(fp: &Footprint) -> [f32; 3] {
 /// Simple stand-in body for a component without a 3D model.
 fn add_component_box(out: &mut Vec<Tri>, fp: &Footprint, obj: u32, thickness: f64) {
     let Some((min, max)) = fp.body else { return };
+    // The designer hid its model and gave it no visible one: show nothing,
+    // as KiCad does.
+    if fp.hidden_models > 0 && fp.models.is_empty() {
+        return;
+    }
     let lib = fp.lib.to_ascii_lowercase();
     let pre = prefix(&fp.reference);
     if fp.board_only

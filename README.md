@@ -21,7 +21,8 @@ export pictures or an A4 drawing sheet with a title block.
 - **Boards and projects**: opens `.kicad_pcb` files, and `.kicad_pro` projects
   (it finds the linked board). Use the open dialog or drop a file on the window.
 - **Example board**: starts with a real board,
-  [CM5 MINIMA REV3](https://github.com/piecol/CM5_MINIMA_REV3) (see
+  the [Tiny Tapeout 4+ demo board](https://github.com/TinyTapeout/tt-demo-pcb),
+  with every 3D model it shows, even without KiCad installed (see
   [Example board](#example-board)).
 - **3D models**: reads component models from STEP and VRML (`.wrl`) files,
   resolving KiCad path variables such as `${KICAD8_3DMODEL_DIR}` and
@@ -92,7 +93,7 @@ only.
 ## Running
 
 ```sh
-kicad-3dxplorer                      # opens with the example board (CM5 MINIMA)
+kicad-3dxplorer                      # opens with the example board (Tiny Tapeout)
 kicad-3dxplorer path/to/board.kicad_pcb
 kicad-3dxplorer path/to/project.kicad_pro
 ```
@@ -156,7 +157,7 @@ on Windows.
 | `src/i18n.rs` | Language choice and Fluent translations |
 | `src/example.rs` | The example board: unpacks it from the program on first use |
 | `src/sample.rs` | A small drawn board, used if the example cannot be unpacked |
-| `assets/sample/CM5_MINIMA_REV3/` | The example board and its 3D models, unmodified, with its licence and `NOTICE.md` |
+| `assets/sample/tinytapeout-demo/` | The example board and the 3D models it uses, with its licence and `NOTICE.md` |
 | `locales/` | Translation files, one folder per language |
 | `docs/PERFORMANCE.md` | Frame-time profile, optimisations and their results |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
@@ -197,19 +198,23 @@ as pre-releases.
 
 ## Example board
 
-The example is **CM5 MINIMA REV3**, a compact carrier board for the
-Raspberry Pi Compute Module 5 designed by **Pierluigi Colangeli**
-([piecol/CM5_MINIMA_REV3](https://github.com/piecol/CM5_MINIMA_REV3)),
-published under the CERN Open Hardware Licence Version 2 – Strongly
-Reciprocal (CERN-OHL-S-2.0). The board file and the 3D models it shows are
-included unmodified, with the licence, in
-[`assets/sample/CM5_MINIMA_REV3`](assets/sample/CM5_MINIMA_REV3); its
-[`NOTICE.md`](assets/sample/CM5_MINIMA_REV3/NOTICE.md) lists the source
-commit and what was left out. The program unpacks these files into
+The example is the **TinyTapeout 4+ Demoboard** (rev 0.9.4), © 2023 Pat
+Deegan, Psychogenic Technologies, for the [Tiny Tapeout](https://tinytapeout.com)
+project ([TinyTapeout/tt-demo-pcb](https://github.com/TinyTapeout/tt-demo-pcb)),
+under the Apache License 2.0, as shipped among KiCad 10's demo projects. It
+is a dense four-layer board with an RP2040, headers, PMOD sockets, DIP
+switches and a 7-segment display.
+
+The board file, its project file and licence, and every 3D model it shows
+(the three from its own library, plus the standard KiCad library models it
+uses) are in
+[`assets/sample/tinytapeout-demo`](assets/sample/tinytapeout-demo); its
+[`NOTICE.md`](assets/sample/tinytapeout-demo/NOTICE.md) gives the details.
+The program unpacks these files into
 `%LOCALAPPDATA%\KiCad 3Dxplorer\examples` the first time the example is
-opened. Two connectors (Ethernet and the M.2 socket) refer to models that
-were never published, so they appear as simple blocks. KiCad 3Dxplorer is not
-made by or affiliated with the designer or Raspberry Pi.
+opened, so the example looks complete even where KiCad is not installed.
+KiCad 3Dxplorer is not made by or affiliated with Tiny Tapeout, Psychogenic
+Technologies or KiCad.
 
 ## Libraries
 

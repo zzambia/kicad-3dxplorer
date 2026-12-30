@@ -300,8 +300,16 @@ fn expand_vars(path: &str, board_dir: Option<&Path>) -> Vec<String> {
 }
 
 /// Find the model file for a footprint's model path: the file itself, or a
-/// VRML/STEP twin with the same name.
+/// VRML/STEP twin with the same name; failing that, a file with the same
+/// name somewhere in the board's own folder (boards moved from another
+/// computer, or carrying copies of their models).
 pub fn resolve(path: &str, board_dir: Option<&Path>) -> Option<PathBuf> {
+    // KiCad also writes `:ALIAS:rest`, an alias of a 3D search path.
+    let path = match path.strip_prefix(':').and_then(|r| r.split_once(':')) {
+        Some((alias, rest)) if !alias.is_empty() && !alias.contains(['/', '\\']) => format!("${{{alias}}}/{rest}"),
+        _ => path.to_string(),
+    };
+    let path = path.as_str();
     let cands: Vec<PathBuf> = expand_vars(path, board_dir)
         .into_iter()
         .map(|c| {
@@ -325,5 +333,54 @@ pub fn resolve(path: &str, board_dir: Option<&Path>) -> Option<PathBuf> {
             }
         }
     }
-    None
+    let stem = Path::new(&path.replace('\\', "/")).file_stem()?.to_string_lossy().to_ascii_lowercase();
+    find_in_folder(board_dir?, &stem)
+}
+
+/// Model files under a board's folder, by lower-case name without extension
+/// (STEP preferred over VRML), listed once per folder.
+fn find_in_folder(dir: &Path, stem: &str) -> Option<PathBuf> {
+    use std::sync::{Mutex, OnceLock};
+    static INDEX: OnceLock<Mutex<HashMap<PathBuf, HashMap<String, PathBuf>>>> = OnceLock::new();
+    let mut all = INDEX.get_or_init(Default::default).lock().ok()?;
+    let index = all.entry(dir.to_path_buf()).or_insert_with(|| {
+        let mut found: HashMap<String, PathBuf> = HashMap::new();
+        let mut stack = vec![(dir.to_path_buf(), 0)];
+        let mut seen = 0;
+        while let Some((d, depth)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                seen += 1;
+                if seen > 50_000 {
+                    break;
+                }
+                let p = e.path();
+                if p.is_dir() {
+                    if depth < 6 {
+                        stack.push((p, depth + 1));
+                    }
+                    continue;
+                }
+                let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                let rank = match ext.as_str() {
+                    "step" | "stp" => 0,
+                    "wrl" => 1,
+                    _ => continue,
+                };
+                let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) else { continue };
+                let better = match found.get(&stem) {
+                    Some(old) => {
+                        let old_ext = old.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                        rank == 0 && old_ext == "wrl"
+                    }
+                    None => true,
+                };
+                if better {
+                    found.insert(stem, p);
+                }
+            }
+        }
+        found
+    });
+    index.get(stem).cloned()
 }

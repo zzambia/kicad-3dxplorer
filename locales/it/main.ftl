@@ -55,7 +55,7 @@ menu-look = Aspetto
 menu-help = Aiuto
 file-open = Apri scheda o progetto…
 file-reload = Ricarica
-file-sample = Apri scheda di esempio (CM5 MINIMA)
+file-sample = Apri scheda di esempio (Tiny Tapeout)
 file-save-image = Salva immagine della vista…
 file-save-image-2x = Salva immagine ad alta risoluzione (2×)…
 file-sheet-header = Tavola A4 con cartiglio (PDF, PNG o JPG)
@@ -85,8 +85,8 @@ help-wheel = Rotella: avvicina / allontana
 help-double = Doppio clic: centra un componente
 help-measure-click = Clic: primo punto, poi secondo punto
 help-measure-cancel = Tasto destro: annulla il punto iniziato
-help-example-credit = Scheda di esempio: CM5 MINIMA di Pierluigi Colangeli
-help-example-licence = Hardware aperto, CERN-OHL-S-2.0
+help-example-credit = Scheda di esempio: demo board Tiny Tapeout 4+ di Pat Deegan
+help-example-licence = Licenza: Apache 2.0
 
 ## Barra degli strumenti
 

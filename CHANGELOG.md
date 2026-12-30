@@ -25,6 +25,37 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-30
+
+### Changed
+- New example board: the **TinyTapeout 4+ Demoboard** by Pat Deegan
+  (Psychogenic Technologies, Apache 2.0), from KiCad 10's demo projects,
+  with 299 components. It replaces CM5 MINIMA, several of whose 3D models
+  were never published and showed as blocks or not at all. It comes with
+  every 3D model it shows, including the standard KiCad ones, so it looks
+  complete without KiCad installed; see
+  `assets/sample/tinytapeout-demo/NOTICE.md`. Older unpacked examples are
+  removed.
+- The component list leaves out artwork placed as footprints (logos, text
+  labels: no pads and no 3D model).
+
+### Added
+- Model paths in KiCad's `:ALIAS:path` form are understood.
+- A model that cannot be found where the board says is looked for by file
+  name in the board's own folder (boards moved from another computer, or
+  carrying copies of their models).
+
+### Fixed
+- Long references in the component list wrapped onto several lines and
+  overlapped the rows below; they now stay on one line and end in "…", and
+  the reference column fits the board's references. The same for the title
+  of the component details panel.
+- Parts whose fabrication drawing is only a pin-1 dot got a needle-thin
+  stand-in body sticking out of the board; such parts now get a body from
+  their courtyard or pads.
+- Parts whose 3D models the designer hid (for example, not fitted) got a
+  stand-in body; they now show none, as in KiCad.
+
 ## 0.6.0 — 2026-12-29
 
 ### Added

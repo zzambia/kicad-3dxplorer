@@ -1,19 +1,20 @@
-//! The example board: CM5 MINIMA REV3 by Pierluigi Colangeli, an open
-//! hardware carrier board for the Raspberry Pi Compute Module 5 (CERN-OHL-S-2.0,
-//! see assets/sample/CM5_MINIMA_REV3/NOTICE.md).
+//! The example board: the Tiny Tapeout 4+ demo board by Pat Deegan
+//! (Psychogenic Technologies), Apache 2.0, as shipped with KiCad's demos; see
+//! assets/sample/tinytapeout-demo/NOTICE.md. It comes with every 3D model it
+//! shows, so it looks complete even where KiCad is not installed.
 //!
 //! The board and its own 3D models travel inside the program (packed by
 //! build.rs). The first time the example is opened they are unpacked into a
 //! folder of their own, so the board opens like any other file and finds its
-//! models through `${KIPRJMOD}`.
+//! models in that folder (see `vrml::resolve`).
 
 use flate2::read::DeflateDecoder;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const PACK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/example.pack"));
-const FOLDER: &str = "CM5_MINIMA_REV3";
-const BOARD: &str = "CM5_MINIMA_3.kicad_pcb";
+const FOLDER: &str = "tinytapeout-demo";
+const BOARD: &str = "tinytapeout-demo.kicad_pcb";
 /// Written last: the folder is complete.
 const DONE: &str = ".unpacked";
 
@@ -82,6 +83,14 @@ pub fn board_path() -> Option<PathBuf> {
         if let Err(e) = unpack(&dir) {
             eprintln!("example board: {e}");
             return None;
+        }
+        // Earlier examples unpacked by older versions are no longer needed.
+        if let Some(parent) = dir.parent() {
+            for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+                if e.path() != dir && e.path().join(DONE).is_file() {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
         }
     }
     Some(dir.join(BOARD))

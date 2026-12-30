@@ -57,7 +57,7 @@ menu-look = Appearance
 menu-help = Help
 file-open = Open board or project…
 file-reload = Reload
-file-sample = Open example board (CM5 MINIMA)
+file-sample = Open example board (Tiny Tapeout)
 file-save-image = Save picture of the view…
 file-save-image-2x = Save high-resolution picture (2×)…
 file-sheet-header = A4 sheet with title block (PDF, PNG or JPG)
@@ -87,8 +87,8 @@ help-wheel = Wheel: zoom in / out
 help-double = Double click: centre on a component
 help-measure-click = Click: first point, then second point
 help-measure-cancel = Right button: cancel the started point
-help-example-credit = Example board: CM5 MINIMA by Pierluigi Colangeli
-help-example-licence = Open hardware, CERN-OHL-S-2.0
+help-example-credit = Example board: Tiny Tapeout 4+ demo board by Pat Deegan
+help-example-licence = Licence: Apache 2.0
 
 ## Toolbar
 
