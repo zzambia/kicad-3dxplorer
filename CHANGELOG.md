@@ -25,6 +25,23 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.7.2 — 2026-12-30
+
+### Fixed
+- A rounded edge on a torus going all the way round (such as the top edge of
+  a push button) was guessed as flat, leaving notches and stray lines on the
+  button of the example board's SW1. Full rings on tori are now built like
+  cylinder walls.
+- Full rings (cylinder and cone walls, rounded edges) are now made from the
+  points of their two edge circles, joined row by row, so they meet the
+  neighbouring faces without hairline gaps and shade evenly.
+- Where a curved face is cut on a grid, the points added along its edges
+  now lie on the same straight segments as the neighbouring face's edge,
+  instead of on the curve, which left hairline gaps between faces.
+- B-spline faces are now trimmed by their edges instead of always drawing
+  the whole patch (points on the edges are placed on the patch by a search
+  and Newton refinement; if that fails, the whole patch is drawn as before).
+
 ## 0.7.1 — 2026-12-30
 
 ### Fixed

@@ -825,6 +825,150 @@ impl Profile {
     }
 }
 
+/// A B-spline surface patch (control points with weights, knots), for
+/// faces trimmed by their edge loops.
+#[derive(Clone)]
+struct Spline {
+    du: usize,
+    dv: usize,
+    rows: Vec<Vec<[f64; 4]>>,
+    uk: Vec<f64>,
+    vk: Vec<f64>,
+    /// Parameter ranges.
+    u0: f64,
+    u1: f64,
+    v0: f64,
+    v1: f64,
+    /// The patch closes on itself along u / v (first and last rows meet):
+    /// that parameter then runs over 0..2π, like an angle.
+    closed: (bool, bool),
+    /// Points on a grid of parameters, for a first guess when inverting.
+    samples: Vec<(P2, D3)>,
+    /// Size of the patch, for tolerances.
+    size: f64,
+    /// Unused (surfaces with a frame need one).
+    frame: Frame,
+}
+
+const SPLINE_SAMPLES: usize = 24;
+
+impl Spline {
+    fn new(du: usize, dv: usize, rows: Vec<Vec<[f64; 4]>>, uk: Vec<f64>, vk: Vec<f64>) -> Option<Spline> {
+        let nu = rows.len();
+        let nv = rows.first()?.len();
+        if nu < 2 || nv < 2 || rows.iter().any(|r| r.len() != nv) || uk.len() < nu + du + 1 || vk.len() < nv + dv + 1 {
+            return None;
+        }
+        let (u0, u1, v0, v1) = (uk[du], uk[nu], vk[dv], vk[nv]);
+        if !(u1 > u0 && v1 > v0) {
+            return None;
+        }
+        let pt = |c: &[f64; 4]| d3(c[0] / c[3], c[1] / c[3], c[2] / c[3]);
+        let (mut lo, mut hi) = (d3(f64::MAX, f64::MAX, f64::MAX), d3(f64::MIN, f64::MIN, f64::MIN));
+        for c in rows.iter().flatten() {
+            let p = pt(c);
+            lo = d3(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = d3(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+        let size = hi.sub(lo).len().max(1e-9);
+        let tol = size * 1e-7;
+        let closed_u = (0..nv).all(|j| pt(&rows[0][j]).sub(pt(&rows[nu - 1][j])).len() < tol);
+        let closed_v = rows.iter().all(|r| pt(&r[0]).sub(pt(&r[nv - 1])).len() < tol);
+        let frame = Frame { o: lo, x: d3(1.0, 0.0, 0.0), y: d3(0.0, 1.0, 0.0), z: d3(0.0, 0.0, 1.0) };
+        let mut sp = Spline { du, dv, rows, uk, vk, u0, u1, v0, v1, closed: (closed_u, closed_v), samples: Vec::new(), size, frame };
+        let n = SPLINE_SAMPLES;
+        let (su, sv) = sp.scale();
+        for i in 0..=n {
+            for j in 0..=n {
+                let uv = [su * i as f64 / n as f64, sv * j as f64 / n as f64];
+                sp.samples.push((uv, sp.eval(uv)));
+            }
+        }
+        Some(sp)
+    }
+    /// The range of the (normalised) parameters: 2π when closed, else 1.
+    fn scale(&self) -> (f64, f64) {
+        (if self.closed.0 { TAU } else { 1.0 }, if self.closed.1 { TAU } else { 1.0 })
+    }
+    /// Point at normalised parameters.
+    fn eval(&self, uv: P2) -> D3 {
+        let (su, sv) = self.scale();
+        let norm = |t: f64, s: f64, closed: bool| if closed { t.rem_euclid(s) / s } else { (t / s).clamp(0.0, 1.0) };
+        let u = self.u0 + (self.u1 - self.u0) * norm(uv[0], su, self.closed.0);
+        let v = self.v0 + (self.v1 - self.v0) * norm(uv[1], sv, self.closed.1);
+        let u = u.min(self.u1 - 1e-12 * (self.u1 - self.u0));
+        let v = v.min(self.v1 - 1e-12 * (self.v1 - self.v0));
+        let nv = self.rows[0].len();
+        let col: Vec<[f64; 4]> = (0..nv)
+            .map(|j| {
+                let column: Vec<[f64; 4]> = self.rows.iter().map(|r| r[j]).collect();
+                de_boor(self.du, &self.uk, &column, u)
+            })
+            .collect();
+        let p = de_boor(self.dv, &self.vk, &col, v);
+        d3(p[0] / p[3], p[1] / p[3], p[2] / p[3])
+    }
+    /// Normalised parameters of the point of the patch nearest to `p`:
+    /// the nearest sample, refined by Gauss-Newton steps.
+    fn invert(&self, p: D3) -> (P2, f64) {
+        let (su, sv) = self.scale();
+        let mut uv = self
+            .samples
+            .iter()
+            .min_by(|a, b| a.1.sub(p).len().total_cmp(&b.1.sub(p).len()))
+            .map(|s| s.0)
+            .unwrap_or([0.0, 0.0]);
+        let h = [su * 1e-5, sv * 1e-5];
+        for _ in 0..12 {
+            let s0 = self.eval(uv);
+            let r = p.sub(s0);
+            let du = self.eval([uv[0] + h[0], uv[1]]).sub(self.eval([uv[0] - h[0], uv[1]])).mul(0.5 / h[0]);
+            let dv = self.eval([uv[0], uv[1] + h[1]]).sub(self.eval([uv[0], uv[1] - h[1]])).mul(0.5 / h[1]);
+            let (a, b, c) = (du.dot(du), du.dot(dv), dv.dot(dv));
+            let det = a * c - b * b;
+            if det.abs() < 1e-30 {
+                break;
+            }
+            let (e, f) = (du.dot(r), dv.dot(r));
+            let step = [(c * e - b * f) / det, (a * f - b * e) / det];
+            uv = [uv[0] + step[0], uv[1] + step[1]];
+            if !self.closed.0 {
+                uv[0] = uv[0].clamp(0.0, su);
+            }
+            if !self.closed.1 {
+                uv[1] = uv[1].clamp(0.0, sv);
+            }
+            if step[0].abs() < su * 1e-10 && step[1].abs() < sv * 1e-10 {
+                break;
+            }
+        }
+        let d = self.eval(uv).sub(p).len();
+        (uv, d)
+    }
+    /// True size of one unit of each normalised parameter (average over the
+    /// sample grid), so the triangulation works on nearly true shapes.
+    fn metric(&self) -> (f64, f64) {
+        let n = SPLINE_SAMPLES + 1;
+        let at = |i: usize, j: usize| self.samples[i * n + j].1;
+        let (su, sv) = self.scale();
+        let (mut lu, mut lv) = (0.0, 0.0);
+        for k in 0..n {
+            for m in 1..n {
+                lu += at(m, k).sub(at(m - 1, k)).len();
+                lv += at(k, m).sub(at(k, m - 1)).len();
+            }
+        }
+        ((lu / n as f64 / su).max(1e-9), (lv / n as f64 / sv).max(1e-9))
+    }
+    /// Grid steps: about two cells per control point each way (4 to 16).
+    fn steps(&self) -> (f64, f64) {
+        let (su, sv) = self.scale();
+        let gu = (self.rows.len() * 2).clamp(4, 16) as f64;
+        let gv = (self.rows[0].len() * 2).clamp(4, 16) as f64;
+        (su / gu, sv / gv)
+    }
+}
+
 #[derive(Clone)]
 enum Surf {
     Plane(Frame),
@@ -837,12 +981,15 @@ enum Surf {
     /// SURFACE_OF_LINEAR_EXTRUSION: the curve in the frame's x-y plane,
     /// pushed along its z. u runs along the curve, v along z.
     Extrude(Frame, Profile),
+    /// A B-spline patch trimmed by the face's edges.
+    Spline(Box<Spline>),
 }
 
 impl Surf {
     fn frame(&self) -> &Frame {
         match self {
             Surf::Plane(f) | Surf::Cyl(f, _) | Surf::Cone(f, _, _) | Surf::Sphere(f, _) | Surf::Torus(f, _, _) | Surf::Revolve(f, _) | Surf::Extrude(f, _) => f,
+            Surf::Spline(sp) => &sp.frame,
         }
     }
     fn periodic(&self) -> (bool, bool) {
@@ -852,9 +999,13 @@ impl Surf {
             Surf::Torus(..) => (true, true),
             Surf::Revolve(_, p) => (true, p.closed),
             Surf::Extrude(_, p) => (p.closed, false),
+            Surf::Spline(sp) => sp.closed,
         }
     }
     fn to_uv(&self, p: D3) -> P2 {
+        if let Surf::Spline(sp) = self {
+            return sp.invert(p).0;
+        }
         let f = self.frame();
         let d = p.sub(f.o);
         let (lx, ly, lz) = (d.dot(f.x), d.dot(f.y), d.dot(f.z));
@@ -869,9 +1020,13 @@ impl Surf {
             }
             Surf::Revolve(_, prof) => [ly.atan2(lx), prof.locate((lx * lx + ly * ly).sqrt(), lz)],
             Surf::Extrude(_, prof) => [prof.locate(lx, ly), lz],
+            Surf::Spline(_) => unreachable!(),
         }
     }
     fn from_uv(&self, uv: P2) -> D3 {
+        if let Surf::Spline(sp) = self {
+            return sp.eval(uv);
+        }
         let f = self.frame();
         let (u, v) = (uv[0], uv[1]);
         let ring = |r: f64| f.x.mul(r * u.cos()).add(f.y.mul(r * u.sin()));
@@ -889,6 +1044,7 @@ impl Surf {
                 let (a, b) = prof.at(u);
                 f.o.add(f.x.mul(a)).add(f.y.mul(b)).add(f.z.mul(v))
             }
+            Surf::Spline(_) => unreachable!(),
         }
     }
     /// Metric scale of (u, v) so the triangulation works on nearly true shapes.
@@ -904,6 +1060,7 @@ impl Surf {
                 (r.max(0.05), if prof.closed { prof.len() / TAU } else { 1.0 })
             }
             Surf::Extrude(_, prof) => (if prof.closed { prof.len() / TAU } else { 1.0 }, 1.0),
+            Surf::Spline(sp) => sp.metric(),
         }
     }
     /// Largest step in u and in v between the points of a curved face's
@@ -919,6 +1076,7 @@ impl Surf {
                 let pieces = prof.pts.len().saturating_sub(1).max(1) as f64;
                 (if prof.closed { TAU / pieces } else { (prof.len() / pieces).max(1e-4) }, f64::MAX)
             }
+            Surf::Spline(sp) => sp.steps(),
         }
     }
 }
@@ -982,6 +1140,68 @@ fn flat_fallback(loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     }
 }
 
+/// Triangles joining two paths that both run from u0 to u0 + 2π (u
+/// increasing), using only their own points: each step advances along
+/// whichever path has the nearer next point.
+fn zipper(a: &[P2], b: &[P2]) -> Vec<[P2; 3]> {
+    let (mut i, mut j) = (0usize, 0usize);
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    while i + 1 < a.len() || j + 1 < b.len() {
+        let take_a = j + 1 >= b.len() || (i + 1 < a.len() && a[i + 1][0] <= b[j + 1][0]);
+        if take_a {
+            out.push([a[i], a[i + 1], b[j]]);
+            i += 1;
+        } else {
+            out.push([a[i], b[j + 1], b[j]]);
+            j += 1;
+        }
+    }
+    out
+}
+
+/// A loop that goes once round a periodic u, as a path from u0 to u0 + 2π
+/// (u increasing), with points added exactly at both ends.
+fn open_band(l: &[P2], u0: f64) -> Option<Vec<P2>> {
+    if l.len() < 3 {
+        return None;
+    }
+    let mut pts: Vec<P2> = l.to_vec();
+    // Make u increase along it.
+    let total: f64 = pts.windows(2).map(|w| w[1][0] - w[0][0]).sum();
+    if total < 0.0 {
+        pts.reverse();
+    }
+    // Start at the point just past u0, and unwrap from there.
+    let w = |u: f64| (u - u0).rem_euclid(TAU);
+    let first = (0..pts.len()).min_by(|&i, &j| w(pts[i][0]).total_cmp(&w(pts[j][0])))?;
+    pts.rotate_left(first);
+    let mut out: Vec<P2> = Vec::with_capacity(pts.len() + 2);
+    let mut prev = w(pts[0][0]);
+    out.push([u0 + prev, pts[0][1]]);
+    for p in &pts[1..] {
+        let mut x = w(p[0]);
+        while x < prev - PI {
+            x += TAU;
+        }
+        prev = x;
+        out.push([u0 + x, p[1]]);
+    }
+    // The points at exactly u0 and u0 + 2π, between the last and first point.
+    let (last, firstp) = (out[out.len() - 1], out[0]);
+    let gap = firstp[0] + TAU - last[0];
+    let t = if gap.abs() > 1e-12 { (u0 + TAU - last[0]) / gap } else { 0.0 };
+    let v = last[1] + (firstp[1] - last[1]) * t.clamp(0.0, 1.0);
+    if firstp[0] - u0 > 1e-9 {
+        out.insert(0, [u0, v]);
+    }
+    if u0 + TAU - last[0] > 1e-9 {
+        out.push([u0 + TAU, v]);
+    }
+    // Sanity: it must go once round, forwards.
+    let span = out[out.len() - 1][0] - out[0][0];
+    ((span - TAU).abs() < 1e-6 && out.windows(2).all(|w| w[1][0] >= w[0][0] - 1e-9)).then_some(out)
+}
+
 fn param_face(s: &Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     let (pu, pv) = s.periodic();
     let (mu, mv) = s.metric();
@@ -1001,24 +1221,48 @@ fn param_face(s: &Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
     };
     if pu && uvs.iter().any(|l| wraps(l, 0)) {
         let band: Vec<&Vec<P2>> = uvs.iter().filter(|l| wraps(l, 0)).collect();
-        if band.len() == 2 && !pv {
-            // A full band between two circles: build it directly, in rows
-            // when the surface bends along v.
-            let n = 48;
-            let level = |l: &Vec<P2>| l.iter().map(|p| p[1]).sum::<f64>() / l.len() as f64;
-            let (v0, v1) = (level(band[0]), level(band[1]));
-            let max_v = s.steps().1;
-            let rows = if max_v < f64::MAX { ((v1 - v0).abs() / max_v).ceil().clamp(1.0, 64.0) as usize } else { 1 };
-            for j in 0..rows {
-                let va = v0 + (v1 - v0) * j as f64 / rows as f64;
-                let vb = v0 + (v1 - v0) * (j + 1) as f64 / rows as f64;
-                for i in 0..n {
-                    let a = TAU * i as f64 / n as f64;
-                    let b = TAU * (i + 1) as f64 / n as f64;
-                    let q = [s.from_uv([a, va]), s.from_uv([b, va]), s.from_uv([b, vb]), s.from_uv([a, vb])];
-                    out.push([q[0], q[1], q[2]]);
-                    out.push([q[0], q[2], q[3]]);
+        if band.len() == 2 && !(pv && uvs.iter().any(|l| wraps(l, 1))) {
+            // A full band between two circles (a cylinder or cone wall, or a
+            // rounded edge on a torus): cut it open at one angle and fill it
+            // like any face, keeping the circles' own points so that the
+            // neighbouring faces meet it exactly.
+            let u0 = band[0][0][0];
+            let (Some(a), Some(mut b)) = (open_band(band[0], u0), open_band(band[1], u0)) else {
+                flat_fallback(loops, out);
+                return;
+            };
+            if pv {
+                // An angle: take the shorter way between the two circles
+                // (a rounded edge is at most a half turn).
+                let k = ((b[0][1] - a[0][1]) / TAU).round();
+                b.iter_mut().for_each(|p| p[1] -= k * TAU);
+            }
+            // Rows between the two circles where the surface bends along v
+            // (rounded edges); a cylinder or cone wall needs none.
+            let sv = s.steps().1;
+            let dv = (a.iter().map(|p| p[1]).sum::<f64>() / a.len() as f64 - b.iter().map(|p| p[1]).sum::<f64>() / b.len() as f64).abs();
+            let rows = if sv < f64::MAX { (dv / sv).ceil().clamp(1.0, 64.0) as usize } else { 1 };
+            let mut us: Vec<f64> = a.iter().chain(b.iter()).map(|p| p[0]).collect();
+            us.sort_by(f64::total_cmp);
+            us.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+            let v_at = |l: &[P2], u: f64| {
+                let i = l.partition_point(|p| p[0] < u).clamp(1, l.len() - 1);
+                let (p, q) = (l[i - 1], l[i]);
+                let t = if q[0] - p[0] > 1e-15 { ((u - p[0]) / (q[0] - p[0])).clamp(0.0, 1.0) } else { 0.0 };
+                p[1] + (q[1] - p[1]) * t
+            };
+            let mut prev = a.clone();
+            for k in 1..=rows {
+                let row: Vec<P2> = if k == rows {
+                    b.clone()
+                } else {
+                    let f = k as f64 / rows as f64;
+                    us.iter().map(|&u| [u, v_at(&a, u) + (v_at(&b, u) - v_at(&a, u)) * f]).collect()
+                };
+                for t in zipper(&prev, &row) {
+                    out.push(t.map(|p| s.from_uv(p)));
                 }
+                prev = row;
             }
             return;
         }
@@ -1050,12 +1294,52 @@ fn param_face(s: &Surf, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) {
         let cv = if sv < f64::MAX { sv * mv } else { f64::MAX };
         triangulate_grid(scaled[0].clone(), scaled[1..].to_vec(), [cu, cv])
     };
+    // Points on the face's edges must sit where the neighbouring faces have
+    // them: the edge's own points exactly, and points the grid added between
+    // two of them on the straight line joining those two (the neighbour has
+    // only that line), not on the curved surface.
+    let mut exact: HashMap<(u64, u64), D3> = HashMap::new();
+    let mut segs: Vec<(P2, P2, D3, D3)> = Vec::new();
+    for (l, l3) in scaled.iter().zip(loops) {
+        if l.len() != l3.len() {
+            continue;
+        }
+        for k in 0..l.len() {
+            exact.insert((l[k][0].to_bits(), l[k][1].to_bits()), l3[k]);
+            let k2 = (k + 1) % l.len();
+            segs.push((l[k], l[k2], l3[k], l3[k2]));
+        }
+    }
+    let curved = !matches!(s, Surf::Plane(_));
+    let place = |p: P2| -> D3 {
+        if let Some(q) = exact.get(&(p[0].to_bits(), p[1].to_bits())) {
+            return *q;
+        }
+        if curved {
+            for (a, b, a3, b3) in &segs {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = dx * dx + dy * dy;
+                if l2 < 1e-24 {
+                    continue;
+                }
+                let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2;
+                if !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let (ex, ey) = (a[0] + dx * t - p[0], a[1] + dy * t - p[1]);
+                if ex * ex + ey * ey <= l2 * 1e-18 + 1e-24 {
+                    return a3.add(b3.sub(*a3).mul(t));
+                }
+            }
+        }
+        s.from_uv([p[0] / mu, p[1] / mv])
+    };
     for t in tris {
-        out.push(t.map(|p| s.from_uv([p[0] / mu, p[1] / mv])));
+        out.push(t.map(place));
     }
 }
 
-fn bspline_surface(m: &Model, a: &[Arg], weights: Option<Vec<Vec<f64>>>, out: &mut Vec<[D3; 3]>) -> Option<()> {
+fn bspline_surface(m: &Model, a: &[Arg], weights: Option<Vec<Vec<f64>>>, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) -> Option<()> {
     // (name, du, dv, ((cps)), form, uclosed, vclosed, self, (umults), (vmults), (uknots), (vknots), spec)
     let du = a.get(1)?.f()? as usize;
     let dv = a.get(2)?.f()? as usize;
@@ -1078,6 +1362,23 @@ fn bspline_surface(m: &Model, a: &[Arg], weights: Option<Vec<Vec<f64>>>, out: &m
         .collect();
     let uk = expand_knots(a.get(8)?.list(), a.get(10)?.list());
     let vk = expand_knots(a.get(9)?.list(), a.get(11)?.list());
+    spline_face(du, dv, rows, uk, vk, loops, out)
+}
+
+/// A B-spline face: trimmed by its edge loops when their points can be
+/// placed on the patch, else the whole patch.
+fn spline_face(du: usize, dv: usize, rows: Vec<Vec<[f64; 4]>>, uk: Vec<f64>, vk: Vec<f64>, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) -> Option<()> {
+    if let Some(sp) = Spline::new(du, dv, rows.clone(), uk.clone(), vk.clone()) {
+        let tol = sp.size * 1e-3 + 1e-4;
+        let on_patch = !loops.is_empty() && loops.iter().flatten().all(|p| sp.invert(*p).1 <= tol);
+        if on_patch {
+            let before = out.len();
+            param_face(&Surf::Spline(Box::new(sp)), loops, out);
+            if out.len() > before {
+                return Some(());
+            }
+        }
+    }
     grid_bspline(du, dv, &rows, &uk, &vk, out)
 }
 
@@ -1113,7 +1414,7 @@ fn grid_bspline(du: usize, dv: usize, rows: &[Vec<[f64; 4]>], uk: &[f64], vk: &[
     Some(())
 }
 
-fn complex_surface(m: &Model, e: &Ent, out: &mut Vec<[D3; 3]>) -> Option<()> {
+fn complex_surface(m: &Model, e: &Ent, loops: &[Vec<D3>], out: &mut Vec<[D3; 3]>) -> Option<()> {
     let mut du = 0;
     let mut dv = 0;
     let mut rows: Vec<Vec<[f64; 4]>> = Vec::new();
@@ -1144,7 +1445,7 @@ fn complex_surface(m: &Model, e: &Ent, out: &mut Vec<[D3; 3]>) -> Option<()> {
             }
         }
     }
-    grid_bspline(du, dv, &rows, &uk, &vk, out)
+    spline_face(du, dv, rows, uk, vk, loops, out)
 }
 
 /// Find the colour reachable from a styling entity.
@@ -1422,12 +1723,12 @@ pub fn load(path: &Path) -> Option<StepMesh> {
         match (surf_kind, surf) {
             (Some(s), _) => param_face(&s, &loops, &mut out),
             (None, Some(s)) if s.name == "B_SPLINE_SURFACE_WITH_KNOTS" => {
-                if bspline_surface(&m, &s.args, None, &mut out).is_none() {
+                if bspline_surface(&m, &s.args, None, &loops, &mut out).is_none() {
                     flat_fallback(&loops, &mut out);
                 }
             }
             (None, Some(s)) if s.name.is_empty() => {
-                if complex_surface(&m, s, &mut out).is_none() {
+                if complex_surface(&m, s, &loops, &mut out).is_none() {
                     flat_fallback(&loops, &mut out);
                 }
             }
@@ -1576,6 +1877,7 @@ impl Placer {
         }
     }
 }
+
 
 
 
