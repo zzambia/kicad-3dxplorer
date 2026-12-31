@@ -4169,7 +4169,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kicad-3dxplorer"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -4181,6 +4181,7 @@ dependencies = [
  "pollster 0.4.0",
  "raw-window-handle",
  "rayon",
+ "serde_json",
  "sys-locale",
  "unic-langid",
  "wgpu 30.0.2",

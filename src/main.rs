@@ -11,6 +11,7 @@ mod font;
 mod gpu;
 mod hwrt;
 mod i18n;
+mod mcp;
 mod overlay;
 mod pcb;
 mod render;
@@ -381,6 +382,10 @@ struct Viewer {
     light_pad: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The light's dot is being dragged.
     light_drag: bool,
+    /// AI agents may control this window through the MCP server (`--mcp`).
+    mcp_live: Option<mcp::Live>,
+    /// Turn agent control on at the first frame (`--mcp-window`).
+    mcp_auto: bool,
 }
 
 /// The component list never gets shorter than this; the sidebar scrolls instead.
@@ -472,6 +477,8 @@ impl Viewer {
             light_slider: None,
             light_pad: Rc::new(std::cell::Cell::new(None)),
             light_drag: false,
+            mcp_live: None,
+            mcp_auto: std::env::args().any(|a| a == "--mcp-window"),
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
         match file {
@@ -1414,6 +1421,7 @@ impl Viewer {
         let has_board = self.board.is_some();
         let (preset, persp, axes, tc, bg) = (self.preset, self.cam.perspective, self.axes, self.theme_choice, self.bg3d);
         let (style, measuring, snap, n_measures) = (self.style, self.measure_mode, self.snap, self.measures.len());
+        let mcp_on = self.mcp_live.is_some();
 
         let file = {
             let view = view.clone();
@@ -1460,6 +1468,8 @@ impl Viewer {
                     .item(PopupMenuItem::new(t!("measure-mode")).icon(Lucide::Ruler).checked(measuring).on_click(act(&view, move |v, _, _| v.set_measure_mode(!measuring))))
                     .item(PopupMenuItem::new(t!("measure-snap-menu")).icon(Lucide::Magnet).checked(snap).on_click(act(&view, |v, _, _| v.snap = !v.snap)))
                     .item(PopupMenuItem::new(t!("measure-clear-all-menu")).icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&view, |v, _, _| v.clear_measures())))
+                    .separator()
+                    .item(PopupMenuItem::new(t!("view-mcp")).icon(Lucide::Bot).checked(mcp_on).on_click(act(&view, |v, _, cx| v.toggle_mcp(cx))))
             })
         };
         let aspetto = {
@@ -2069,6 +2079,21 @@ impl Viewer {
             )
     }
 
+    /// Let AI agents control this window (MCP), or stop letting them.
+    fn toggle_mcp(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_live.take().is_some() {
+            self.notify_user(t!("notice-mcp-off"), cx);
+            return;
+        }
+        match mcp::start_live(cx) {
+            Ok(l) => {
+                self.mcp_live = Some(l);
+                self.notify_user(t!("notice-mcp-on"), cx);
+            }
+            Err(e) => self.notify_user(t!("notice-mcp-failed", error = e), cx),
+        }
+    }
+
     /// A new light: the realistic look comes on (the light is its own), and
     /// the view is redrawn quickly while it keeps changing.
     fn set_light(&mut self, n: render::Lighting, cx: &mut Context<Self>) {
@@ -2423,6 +2448,12 @@ impl Render for Viewer {
             }
         }
 
+        // `--mcp-window`: agents may control this window from the start.
+        if self.mcp_auto {
+            self.mcp_auto = false;
+            self.toggle_mcp(cx);
+        }
+
         // The lighting panel's strength slider: made once.
         if self.light_slider.is_none() {
             let start = self.light.intensity * 100.0;
@@ -2702,6 +2733,7 @@ impl Render for Viewer {
             .child(t!("status-view", yaw = format!("{:.0}", self.cam.yaw.rem_euclid(360.0)), pitch = format!("{:.0}", self.cam.pitch), dist = format!("{:.0}", self.cam.dist)))
             .child(t!("status-stats", tris = tris, ms = format!("{last_ms:.0}")))
             .when(pt_samples > 0, |el| el.child(t!("status-pt", n = pt_samples)))
+            .when(self.mcp_live.is_some(), |el| el.child(div().id("status-mcp").text_color(theme.success).child("MCP").tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t!("status-mcp-tip")).build(window, cx))))
             .child(div().text_color(theme.primary).child(drawn_by));
 
         v_flex()
@@ -3173,6 +3205,10 @@ fn main() {
     if let Some(p) = argv.iter().position(|a| a == "--rt").and_then(|i| argv.get(i + 1)) {
         hwrt::set_preference(p);
     }
+    // `--mcp [board]`: the MCP server for AI agents, on standard input and output.
+    if mcp::serve(&argv) {
+        return;
+    }
     if bench(&argv) || dump_triangles(&argv) || export(&argv) || export_sheet_cli(&argv) {
         return;
     }
@@ -3314,7 +3350,7 @@ fn main() {
 }
 
 // The standard component icons, plus the few extra ones used by measuring and drawing sheets.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus, Lightbulb, Cloud, LampDesk, RotateCcw]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus, Lightbulb, Cloud, LampDesk, RotateCcw, Bot]);
 
 struct AppAssets;
 

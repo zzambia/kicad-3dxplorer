@@ -237,3 +237,11 @@ light-angles = Direction { $az }°, height { $el }°
 light-pad-hint = Drag the dot: centre = overhead, edge = low, bottom = your side
 light-reset = Back to the usual light
 light-close = Close
+
+## MCP server for AI agents
+view-mcp = Let AI agents control this window (MCP)
+notice-mcp = Agent { $tool }
+notice-mcp-on = AI agents can now control this window (MCP)
+notice-mcp-off = AI agents can no longer control this window
+notice-mcp-failed = Agent control could not start: { $error }
+status-mcp-tip = AI agents connected through kicad-3dxplorer --mcp control this window

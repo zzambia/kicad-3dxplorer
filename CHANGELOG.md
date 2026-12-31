@@ -25,6 +25,20 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.15.0 — 2026-12-31
+
+### Added
+- Built-in MCP server for AI agents: `kicad-3dxplorer --mcp [board]` speaks
+  the Model Context Protocol on standard input and output, with tools to open
+  boards, get board and component information, list components, set the
+  view, look, light and visible components, measure, render pictures
+  (returned as images, path-traced when on) and export A4 sheets.
+- **View → Let AI agents control this window (MCP)** (or `--mcp-window`):
+  the MCP tools then act on the open window, through a local connection
+  (127.0.0.1 only, with a random key); the status bar shows **MCP**.
+- Texts in six languages; README section with Claude Code and Claude
+  Desktop setup.
+
 ## 0.14.2 — 2026-12-30
 
 ### Changed

@@ -159,12 +159,17 @@ macro_rules! t {
     };
 }
 
-/// Where the language choice is remembered.
-fn settings_path() -> Option<PathBuf> {
+/// The program's settings folder (`%APPDATA%\KiCad 3Dxplorer` on Windows).
+pub fn settings_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME")).map(PathBuf::from).or_else(|| {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))
     })?;
-    Some(base.join("KiCad 3Dxplorer").join("settings.ini"))
+    Some(base.join("KiCad 3Dxplorer"))
+}
+
+/// Where the language choice is remembered.
+fn settings_path() -> Option<PathBuf> {
+    Some(settings_dir()?.join("settings.ini"))
 }
 
 /// The language choice saved by an earlier run.

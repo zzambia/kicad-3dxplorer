@@ -5,7 +5,7 @@
 <h1 align="center">KiCad 3Dxplorer</h1>
 
 <p align="center">
-  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.14.2" src="https://img.shields.io/badge/release-v0.14.2-2f7d46?logo=github"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.15.0" src="https://img.shields.io/badge/release-v0.15.0-2f7d46?logo=github"></a>
   <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release builds on GitHub Actions" src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&amp;logoColor=white"></a>
   <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
   <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
@@ -121,6 +121,10 @@ Unzip it and start `kicad-3dxplorer`, keeping the files of the zip together.
 - **Interface**: a custom title bar with the menus and window buttons, a
   toolbar, and a sidebar with collapsible sections. The themes are light, dark
   or same as system, and the 3D view background can be set separately.
+- **MCP server for AI agents**: `kicad-3dxplorer --mcp` lets assistants
+  such as Claude open boards, look up components, set the view, look and
+  light, measure, and render pictures or drawing sheets; it can also drive
+  the open window (see [MCP server](#mcp-server-for-ai-agents)).
 - **Languages**: English, Italian, French, Spanish, Portuguese and German.
   The language follows the operating system or is chosen in
   **Appearance → Language**. See [`locales/README.md`](locales/README.md).
@@ -188,6 +192,8 @@ option takes a board, `-` means the example board.
 | `--pathtrace [samples]` | Start with path tracing; with `--export`, save a path-traced picture of that many samples (default 128) |
 | `--light <kind>,<strength>,<azimuth>,<elevation>` | Light of the realistic look and path tracing: `studio`, `sun`, `softbox` or `overcast`, strength (1 = normal, up to 2), direction and height in degrees, e.g. `sun,1.2,200,30` (also with `--export`) |
 | `--light-panel` | Open the lighting panel at start |
+| `--mcp [board]` | Run the MCP server for AI agents on standard input and output, without a window (see [MCP server](#mcp-server-for-ai-agents)) |
+| `--mcp-window` | Let AI agents control this window from the start |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |
@@ -209,6 +215,55 @@ Example:
 ```sh
 kicad-3dxplorer --sheet my_board.kicad_pcb my_board.pdf four --style hidden
 ```
+
+## MCP server for AI agents
+
+KiCad 3Dxplorer has a built-in [Model Context Protocol](https://modelcontextprotocol.io)
+server, so AI assistants (Claude Desktop, Claude Code and other MCP clients)
+can work with boards. Started as `kicad-3dxplorer --mcp [board]`, it talks
+MCP on standard input and output and needs no window.
+
+**Claude Code:**
+
+```sh
+claude mcp add kicad-3dxplorer -- "C:\path\to\kicad-3dxplorer.exe" --mcp
+```
+
+**Claude Desktop** (`claude_desktop_config.json`) or other clients:
+
+```json
+{
+  "mcpServers": {
+    "kicad-3dxplorer": {
+      "command": "C:\\path\\to\\kicad-3dxplorer.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+| Tool | What it does |
+|---|---|
+| `open_board` | Open a `.kicad_pcb` or `.kicad_pro` (without a path: the example board) |
+| `board_info` | Title, size, thickness, layers, component counts, 3D models found or missing, current view, look and light |
+| `list_components` | Components with value, footprint, side, position, rotation, mounting, DNP and 3D model; filter by text, side or missing model |
+| `component_info` | Everything about one component, including its 3D model file |
+| `set_view` | Preset, angles, distance, target, zoom, focus on a component, perspective, drawing style |
+| `set_look` | Realistic look, path tracing, components, 3D models, solder joints, DNP parts, silkscreen, mask colour, copper, axes, background |
+| `set_light` | Kind of light, strength and position |
+| `set_components` | Show, hide, fade, isolate and select components |
+| `measure`, `clear_measurements` | Distance between components or points, with ΔX, ΔY, ΔZ, drawn on the view |
+| `render_view` | A picture of the view (JPEG or PNG, path-traced when on), returned to the agent and optionally saved |
+| `export_sheet` | A4 drawing sheet as PDF, PNG or JPG |
+
+Coordinates are KiCad board millimetres (y down).
+
+**Controlling the open window.** With **View → Let AI agents control this
+window (MCP)** on (or the window started with `--mcp-window`), the same tools
+act on that window, so you see what the agent does; the status bar shows
+**MCP**. The window then listens on 127.0.0.1 only, on a port it writes,
+with a random key, to `mcp-window.json` in the settings folder; calls without
+the key are refused. Turning the switch off, or closing the window, ends it.
 
 ## Settings
 
@@ -235,6 +290,7 @@ on Windows.
 | `src/overlay.rs` | Measurements drawn over the 3D view |
 | `src/sheet.rs`, `src/font.rs` | A4 sheet with title block, and its line font |
 | `src/dialogs.rs` | Native open and save dialogs |
+| `src/mcp.rs` | MCP server for AI agents: tools, JSON-RPC on standard input and output, link to the open window |
 | `src/i18n.rs` | Language choice and Fluent translations |
 | `src/example.rs` | The example board: unpacks it from the program on first use |
 | `src/sample.rs` | A small drawn board, used if the example cannot be unpacked |
@@ -322,6 +378,7 @@ dependencies):
 | [wgpu](https://crates.io/crates/wgpu) | 30 | all | MIT or Apache-2.0 | Path tracing on ray-tracing hardware: ray queries on Vulkan, Direct3D 12 or Metal |
 | [pollster](https://crates.io/crates/pollster) | 0.4 | all | MIT or Apache-2.0 | Waiting for wgpu's start-up and results |
 | [bytemuck](https://crates.io/crates/bytemuck) | 1 | all | MIT, Apache-2.0 or Zlib | Data sent to the graphics card by wgpu |
+| [serde_json](https://crates.io/crates/serde_json) | 1 | all | MIT or Apache-2.0 | MCP messages (JSON-RPC) of the server for AI agents |
 | [raw-window-handle](https://crates.io/crates/raw-window-handle) | 0.6 | all | MIT, Apache-2.0 or Zlib | The native window, for dialogs and window placement |
 | [obvhs](https://crates.io/crates/obvhs) | 0.4 | Windows | MIT or Apache-2.0 | Compressed wide BVH (CWBVH) for the Direct3D 11 path tracer |
 | [glam](https://crates.io/crates/glam) | 0.34 | Windows | MIT or Apache-2.0 | Vectors for building the BVH with obvhs |

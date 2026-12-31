@@ -235,3 +235,11 @@ light-angles = Direção { $az }°, altura { $el }°
 light-pad-hint = Arraste o ponto: centro = por cima, borda = rasante, em baixo = do seu lado
 light-reset = Voltar à luz habitual
 light-close = Fechar
+
+## MCP server for AI agents
+view-mcp = Permitir que agentes de IA controlem esta janela (MCP)
+notice-mcp = Agente: { $tool }
+notice-mcp-on = Agora os agentes de IA podem controlar esta janela (MCP)
+notice-mcp-off = Os agentes de IA já não podem controlar esta janela
+notice-mcp-failed = Não foi possível iniciar o controlo por agentes: { $error }
+status-mcp-tip = Os agentes de IA ligados com kicad-3dxplorer --mcp controlam esta janela
