@@ -5,8 +5,9 @@
 <h1 align="center">KiCad 3Dxplorer</h1>
 
 <p align="center">
-  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.16.0" src="https://img.shields.io/badge/release-v0.16.0-2f7d46?logo=github"></a>
-  <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release builds on GitHub Actions" src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&amp;logoColor=white"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zzambia/kicad-3dxplorer?logo=github&amp;color=2f7d46"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release build status" src="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml/badge.svg"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/zzambia/kicad-3dxplorer/total?color=2f7d46"></a>
   <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
   <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
   <br>
@@ -308,9 +309,8 @@ on Windows.
 
 ## Versioning and releases
 
-The release badge at the top of this README carries the version number by
-hand (live badges cannot read a private repository); update it together with
-`Cargo.toml`, and the release check warns when they differ.
+The badges at the top of this README (latest release, build status,
+downloads) are read live from GitHub.
 
 The project follows [Semantic Versioning](https://semver.org/). Each release
 is tagged in Git as `vMAJOR.MINOR.PATCH`, and the changes are listed in

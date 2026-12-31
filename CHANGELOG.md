@@ -25,6 +25,13 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.16.1 — 2026-12-31
+
+### Changed
+- The GitHub repository is now public. The README's badges are read live
+  from GitHub (latest release, release build status, downloads) instead of
+  a version number written by hand.
+
 ## 0.16.0 — 2026-12-31
 
 ### Changed

@@ -3,7 +3,7 @@
 
     python tools/release_notes.py v0.5.1            print that version's CHANGELOG section
     python tools/release_notes.py --check v0.5.1    fail unless the tag matches Cargo.toml
-                                                    (and warn if the README badge is behind)
+                                                    (and warn if a fixed README release badge is behind)
 
 Runs from the repository root, with the standard library only.
 """
@@ -52,12 +52,10 @@ def main() -> None:
         if cargo != version:
             sys.exit(f"tag v{version} does not match Cargo.toml version {cargo}")
         print(f"tag v{version} matches Cargo.toml")
-        # The README's release badge is written by hand: warn when it is behind.
+        # A release badge written by hand (a fixed version) must not be behind.
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         badge = re.search(r"img\.shields\.io/badge/release-v([0-9][^-?\s]*)-", readme)
-        if not badge:
-            print("::warning::no release badge found in README.md")
-        elif badge.group(1) != version:
+        if badge and badge.group(1) != version:
             print(f"::warning::README.md release badge says v{badge.group(1)}, the tag is v{version}")
     else:
         # UTF-8 whatever the console's code page (the notes contain Δ, —, …).
