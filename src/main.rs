@@ -293,7 +293,31 @@ struct Drag {
 struct Screenshot {
     path: PathBuf,
     frames: u32,
+    /// `--click x,y` / `--hover x,y` (logical pixels): pointer actions sent
+    /// before the picture is taken, e.g. to show an open menu.
+    actions: Vec<(bool, f32, f32)>,
 }
+
+/// The pointer actions of `--click x,y` and `--hover x,y`, in order.
+fn arg_pointer_actions() -> Vec<(bool, f32, f32)> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut out = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        let click = match a.as_str() {
+            "--click" => true,
+            "--hover" => false,
+            _ => continue,
+        };
+        let n: Vec<f32> = args.get(i + 1).map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+        if let [x, y] = n[..] {
+            out.push((click, x, y));
+        }
+    }
+    out
+}
+
+/// Frames between pointer actions in screenshot mode, and before the first.
+const ACTION_FRAMES: u32 = 25;
 
 struct Viewer {
     board: Option<Arc<Board>>,
@@ -438,7 +462,7 @@ impl Viewer {
             drag: None,
             fast_until: None,
             version: 0,
-            shot: shot.map(|path| Screenshot { path, frames: 0 }),
+            shot: shot.map(|path| Screenshot { path, frames: 0, actions: arg_pointer_actions() }),
             profile: None,
             detail: [None, None],
             detail_busy: false,
@@ -1444,59 +1468,89 @@ impl Viewer {
                     .item(PopupMenuItem::new(t!("file-quit")).icon(IconName::WindowClose).on_click(|_, _, cx| cx.quit()))
             })
         };
+        // Long lists (preset views, styles, themes, languages) are submenus, so
+        // no menu is ever taller than the window and none has to scroll.
         let vista = {
             let view = view.clone();
-            Button::new("menu-view").label(t!("menu-view")).small().ghost().dropdown_menu(move |menu, _, _| {
-                let mut m = menu.min_w(px(220.0));
-                for p in Preset::ALL {
-                    m = m.item(PopupMenuItem::new(p.label()).checked(preset == Some(p)).on_click(act(&view, move |v, _, _| v.apply_preset(p))));
-                }
-                m = m.separator()
+            Button::new("menu-view").label(t!("menu-view")).small().ghost().dropdown_menu(move |menu, window, cx| {
+                let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+                let preset_label = preset.map(|p| p.label()).unwrap_or_default();
+                menu.min_w(px(240.0))
+                    .submenu_with_icon(Some(Icon::new(Lucide::Cuboid)), t!("view-presets", current = preset_label), window, cx, move |m, _, _| {
+                        let mut m = m.min_w(px(180.0));
+                        for p in Preset::ALL {
+                            m = m.item(PopupMenuItem::new(p.label()).checked(preset == Some(p)).on_click(act(&v1, move |v, _, _| v.apply_preset(p))));
+                        }
+                        m
+                    })
                     .item(PopupMenuItem::new(t!("view-fit")).icon(IconName::Maximize).on_click(act(&view, |v, _, _| {
                         v.cam.target = v.scene.center;
                         v.cam.dist = v.fit_distance();
                     })))
                     .separator()
                     .item(PopupMenuItem::new(t!("view-perspective")).checked(persp).on_click(act(&view, |v, _, _| v.cam.perspective = !v.cam.perspective)))
-                    .item(PopupMenuItem::new(t!("view-axes")).checked(axes).on_click(act(&view, |v, _, _| v.axes = !v.axes)));
-                m = m.separator().label(t!("view-style-header"));
-                for s in RenderStyle::ALL {
-                    m = m.item(PopupMenuItem::new(s.label()).checked(style == s).on_click(act(&view, move |v, _, _| v.style = s)));
-                }
-                m.separator()
-                    .label(t!("view-measures-header"))
-                    .item(PopupMenuItem::new(t!("measure-mode")).icon(Lucide::Ruler).checked(measuring).on_click(act(&view, move |v, _, _| v.set_measure_mode(!measuring))))
-                    .item(PopupMenuItem::new(t!("measure-snap-menu")).icon(Lucide::Magnet).checked(snap).on_click(act(&view, |v, _, _| v.snap = !v.snap)))
-                    .item(PopupMenuItem::new(t!("measure-clear-all-menu")).icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&view, |v, _, _| v.clear_measures())))
+                    .item(PopupMenuItem::new(t!("view-axes")).checked(axes).on_click(act(&view, |v, _, _| v.axes = !v.axes)))
+                    .submenu(t!("view-style-sub", current = style.label()), window, cx, move |m, _, _| {
+                        let mut m = m.min_w(px(200.0));
+                        for st in RenderStyle::ALL {
+                            m = m.item(PopupMenuItem::new(st.label()).checked(style == st).on_click(act(&v2, move |v, _, _| v.style = st)));
+                        }
+                        m
+                    })
+                    .separator()
+                    .submenu_with_icon(Some(Icon::new(Lucide::Ruler)), t!("view-measures-header"), window, cx, move |m, _, _| {
+                        m.min_w(px(240.0))
+                            .item(PopupMenuItem::new(t!("measure-mode")).icon(Lucide::Ruler).checked(measuring).on_click(act(&v3, move |v, _, _| v.set_measure_mode(!measuring))))
+                            .item(PopupMenuItem::new(t!("measure-snap-menu")).icon(Lucide::Magnet).checked(snap).on_click(act(&v3, |v, _, _| v.snap = !v.snap)))
+                            .item(PopupMenuItem::new(t!("measure-clear-all-menu")).icon(Lucide::Trash).disabled(n_measures == 0).on_click(act(&v3, |v, _, _| v.clear_measures())))
+                    })
                     .separator()
                     .item(PopupMenuItem::new(t!("view-mcp")).icon(Lucide::Bot).checked(mcp_on).on_click(act(&view, |v, _, cx| v.toggle_mcp(cx))))
             })
         };
         let aspetto = {
             let view = view.clone();
-            Button::new("menu-look").label(t!("menu-look")).small().ghost().dropdown_menu(move |menu, _, _| {
-                let mut m = menu.min_w(px(220.0)).label(t!("look-theme"));
-                for (label, c, icon) in [(t!("theme-system"), ThemeChoice::System, IconName::Settings), (t!("theme-light"), ThemeChoice::Light, IconName::Sun), (t!("theme-dark"), ThemeChoice::Dark, IconName::Moon)] {
-                    m = m.item(PopupMenuItem::new(label).icon(icon).checked(tc == c).on_click(act(&view, move |v, w, cx| v.set_theme(c, w, cx))));
-                }
-                m = m.separator().label(t!("look-bg"));
-                for (label, b) in [(t!("bg-auto"), Bg3D::Auto), (t!("theme-light"), Bg3D::Light), (t!("theme-dark"), Bg3D::Dark)] {
-                    m = m.item(PopupMenuItem::new(label).checked(bg == b).on_click(act(&view, move |v, _, _| v.bg3d = b)));
-                }
+            Button::new("menu-look").label(t!("menu-look")).small().ghost().dropdown_menu(move |menu, window, cx| {
+                let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+                let themes = [(t!("theme-system"), ThemeChoice::System, IconName::Settings), (t!("theme-light"), ThemeChoice::Light, IconName::Sun), (t!("theme-dark"), ThemeChoice::Dark, IconName::Moon)];
+                let theme_now = themes.iter().find(|t| t.1 == tc).map(|t| t.0.clone()).unwrap_or_default();
+                let bgs = [(t!("bg-auto"), Bg3D::Auto), (t!("theme-light"), Bg3D::Light), (t!("theme-dark"), Bg3D::Dark)];
+                let bg_now = bgs.iter().find(|b| b.1 == bg).map(|b| b.0.clone()).unwrap_or_default();
                 // Interface language: follow the system, or pick one by hand (remembered).
                 let chosen = i18n::choice();
                 let system_name = i18n::LANGUAGES[i18n::system_language()].1;
-                m = m.separator().label(t!("look-language")).item(
-                    PopupMenuItem::new(t!("language-system", name = system_name))
-                        .icon(Lucide::Languages)
-                        .checked(chosen == i18n::LangChoice::System)
-                        .on_click(act(&view, |v, _, cx| v.set_language(i18n::LangChoice::System, cx))),
-                );
-                for (i, (_, name)) in i18n::LANGUAGES.iter().enumerate() {
-                    let c = i18n::LangChoice::Fixed(i);
-                    m = m.item(PopupMenuItem::new(*name).checked(chosen == c).on_click(act(&view, move |v, _, cx| v.set_language(c, cx))));
-                }
-                m
+                let lang_now = match chosen {
+                    i18n::LangChoice::System => t!("language-system", name = system_name),
+                    i18n::LangChoice::Fixed(i) => i18n::LANGUAGES[i].1.to_string(),
+                };
+                menu.min_w(px(260.0))
+                    .submenu_with_icon(Some(Icon::new(IconName::Palette)), t!("look-theme-sub", current = theme_now), window, cx, move |m, _, _| {
+                        let mut m = m.min_w(px(200.0));
+                        for (label, c, icon) in themes.clone() {
+                            m = m.item(PopupMenuItem::new(label).icon(icon).checked(tc == c).on_click(act(&v1, move |v, w, cx| v.set_theme(c, w, cx))));
+                        }
+                        m
+                    })
+                    .submenu(t!("look-bg-sub", current = bg_now), window, cx, move |m, _, _| {
+                        let mut m = m.min_w(px(200.0));
+                        for (label, b) in bgs.clone() {
+                            m = m.item(PopupMenuItem::new(label).checked(bg == b).on_click(act(&v2, move |v, _, _| v.bg3d = b)));
+                        }
+                        m
+                    })
+                    .submenu_with_icon(Some(Icon::new(Lucide::Languages)), t!("look-language-sub", current = lang_now), window, cx, move |m, _, _| {
+                        let mut m = m.min_w(px(220.0)).item(
+                            PopupMenuItem::new(t!("language-system", name = system_name))
+                                .checked(chosen == i18n::LangChoice::System)
+                                .on_click(act(&v3, |v, _, cx| v.set_language(i18n::LangChoice::System, cx))),
+                        );
+                        m = m.separator();
+                        for (i, (_, name)) in i18n::LANGUAGES.iter().enumerate() {
+                            let c = i18n::LangChoice::Fixed(i);
+                            m = m.item(PopupMenuItem::new(*name).checked(chosen == c).on_click(act(&v3, move |v, _, cx| v.set_language(c, cx))));
+                        }
+                        m
+                    })
             })
         };
         let aiuto = Button::new("menu-help").label(t!("menu-help")).small().ghost().dropdown_menu(move |menu, _, _| {
@@ -2402,7 +2456,21 @@ impl Render for Viewer {
                 send_to_back(window);
             }
             let current = self.view.borrow().current;
-            if shot.frames >= 3000 || (shot.frames >= 120 && current) {
+            // Pointer actions (`--click`, `--hover`), one every ACTION_FRAMES frames.
+            let n = shot.actions.len() as u32;
+            if shot.frames % ACTION_FRAMES == 0 && shot.frames / ACTION_FRAMES >= 1 && shot.frames / ACTION_FRAMES <= n {
+                let (click, x, y) = shot.actions[(shot.frames / ACTION_FRAMES - 1) as usize];
+                let position = point(px(x), px(y));
+                window.defer(cx, move |window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
+                    if click {
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }), cx);
+                    }
+                });
+            }
+            let ready = shot.frames >= 120.max((n + 2) * ACTION_FRAMES);
+            if shot.frames >= 3000 || (ready && current) {
                 let path = shot.path.clone();
                 match window.render_to_image() {
                     Ok(img) => {

@@ -243,3 +243,10 @@ notice-mcp-on = Ahora los agentes de IA pueden controlar esta ventana (MCP)
 notice-mcp-off = Los agentes de IA ya no pueden controlar esta ventana
 notice-mcp-failed = No se pudo iniciar el control por agentes: { $error }
 status-mcp-tip = Los agentes de IA conectados con kicad-3dxplorer --mcp controlan esta ventana
+
+## Menus: submenus with the current choice
+view-presets = Vista predefinida: { $current }
+view-style-sub = Estilo de dibujo: { $current }
+look-theme-sub = Tema: { $current }
+look-bg-sub = Fondo de la vista 3D: { $current }
+look-language-sub = Idioma: { $current }

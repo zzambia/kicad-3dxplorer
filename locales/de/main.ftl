@@ -243,3 +243,10 @@ notice-mcp-on = KI-Agenten können dieses Fenster jetzt steuern (MCP)
 notice-mcp-off = KI-Agenten können dieses Fenster nicht mehr steuern
 notice-mcp-failed = Agentensteuerung konnte nicht starten: { $error }
 status-mcp-tip = Über kicad-3dxplorer --mcp verbundene KI-Agenten steuern dieses Fenster
+
+## Menus: submenus with the current choice
+view-presets = Vordefinierte Ansicht: { $current }
+view-style-sub = Darstellungsstil: { $current }
+look-theme-sub = Design: { $current }
+look-bg-sub = Hintergrund der 3D-Ansicht: { $current }
+look-language-sub = Sprache: { $current }

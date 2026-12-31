@@ -25,6 +25,18 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.16.0 — 2026-12-31
+
+### Changed
+- Menus no longer scroll. The View and Appearance menus group their long
+  lists into submenus that open to the side: preset views, drawing style and
+  measurements; theme, 3D view background and language. Each submenu's row
+  shows the current choice (e.g. "Drawing style: Solid").
+
+### Added
+- `--click x,y` and `--hover x,y` with `--screenshot`: pointer actions sent
+  to the window before the picture is taken (e.g. to picture an open menu).
+
 ## 0.15.0 — 2026-12-31
 
 ### Added

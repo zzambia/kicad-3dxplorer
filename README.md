@@ -5,7 +5,7 @@
 <h1 align="center">KiCad 3Dxplorer</h1>
 
 <p align="center">
-  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.15.0" src="https://img.shields.io/badge/release-v0.15.0-2f7d46?logo=github"></a>
+  <a href="https://github.com/zzambia/kicad-3dxplorer/releases/latest"><img alt="Release v0.16.0" src="https://img.shields.io/badge/release-v0.16.0-2f7d46?logo=github"></a>
   <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release builds on GitHub Actions" src="https://img.shields.io/badge/builds-GitHub%20Actions-2088FF?logo=githubactions&amp;logoColor=white"></a>
   <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
   <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
@@ -196,6 +196,7 @@ option takes a board, `-` means the example board.
 | `--mcp-window` | Let AI agents control this window from the start |
 | `--size <width>x<height>` | Window size in logical pixels, e.g. `1920x1080` |
 | `--screenshot <file.png>` | Open the window, draw about 120 frames, save a picture of the window and exit |
+| `--click x,y`, `--hover x,y` | With `--screenshot`: click or point at a place in the window first (logical pixels; can be repeated, in order), e.g. `--click 227,17` opens the View menu |
 | `--style solid\|edges\|hidden\|wire` | Drawing style |
 | `--view iso\|top\|bottom\|front\|back\|left\|right` | Preset view |
 | `--camera yaw,pitch,distance,x,y` | Exact camera (degrees and board millimetres) |
