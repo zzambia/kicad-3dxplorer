@@ -9,6 +9,7 @@
   <a href="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml"><img alt="Release build status" src="https://github.com/zzambia/kicad-3dxplorer/actions/workflows/release.yml/badge.svg"></a>
   <a href="https://github.com/zzambia/kicad-3dxplorer/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/zzambia/kicad-3dxplorer/total?color=2f7d46"></a>
   <a href="#download"><img alt="Platforms: Windows x64, Windows ARM64, macOS Apple Silicon" src="https://img.shields.io/badge/platforms-Windows%20x64%20%7C%20Windows%20ARM64%20%7C%20macOS-0078D4"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <a href="CHANGELOG.md"><img alt="Changelog" src="https://img.shields.io/badge/changelog-semver-orange"></a>
   <br>
   <img alt="Written in Rust with GPUI-Kit" src="https://img.shields.io/badge/Rust-GPUI--Kit-B7410E?logo=rust&amp;logoColor=white">
@@ -303,6 +304,8 @@ on Windows.
 | `docs/PATHTRACERS.md` | Comparison of the built-in path tracer with other path tracers and hardware ray tracing |
 | `assets/icon/` | Program icon (`.ico` and `.png`) |
 | `tools/make_icon.py` | Script that draws the icon (needs Python with Pillow) |
+| `tools/third_party_licenses.py` | Writes the README's list of third-party Rust libraries by licence (`--check` tells whether it is current) |
+| `LICENSE` | The MIT License of the source code |
 | `tools/release_notes.py` | Checks a tag against `Cargo.toml` and prints its changelog section (used by the release workflow) |
 | `.github/workflows/release.yml` | Builds and publishes a release for every version tag |
 | `build.rs` | Puts the icon and version information into the Windows `.exe` |
@@ -396,3 +399,49 @@ dependencies):
 | Example board | [Tiny Tapeout 4+ demo board](https://github.com/TinyTapeout/tt-demo-pcb), © 2023 Pat Deegan, Psychogenic Technologies | Apache-2.0, see [`NOTICE.md`](assets/sample/tinytapeout-demo/NOTICE.md) |
 | 3D models from the example board's own library (three) | The same Tiny Tapeout board repository | Apache-2.0 |
 | Standard 3D models used by the example board | [KiCad libraries](https://www.kicad.org/libraries/license/) (STEP models from KiCad 10) | CC-BY-SA 4.0 with an exception for designs that use them |
+
+## Licence
+
+The source code of KiCad 3Dxplorer is released under the
+[MIT License](LICENSE), © 2026 Mario Vigliar.
+
+Everything it is built with or ships keeps its own licence: the libraries
+and the code, icons, example board and 3D models from other projects in
+[Libraries](#libraries), and every Rust library below. The release zips
+include `LICENSE` and the `licenses` folder.
+
+### Third-party Rust libraries
+
+<!-- third-party-licenses:start -->
+The program is built with 560 Rust libraries (crates, counting indirect
+ones; `Cargo.lock` gives their exact versions). Each keeps its own licence;
+where a library offers a choice ("A OR B"), either applies. Written by
+`tools/third_party_licenses.py`.
+
+| Licence | Libraries |
+|---|---|
+| MIT OR Apache-2.0 | accesskit, accesskit_consumer, accesskit_macos, accesskit_windows, addr2line, adler32furious, aligned, allocator-api2, anes, annotate-snippets, anstream, anstyle, anstyle-parse, anstyle-query, anstyle-wincon, anyhow, arbitrary-chunks, arc-swap, arraydeque, arrayvec, as-slice, ash, async-channel, async-executor, async-fs, async-io, async-lock, async-net, async-process, async-signal, async-task, atomic, atomic-waker, autocfg, backtrace, base64, bit-set, bit-vec, bit_field, bitflags, bitstream-io, block-buffer, blocking, borsh, bstr, bumpalo, cast, cc, cfg-if, chacha20, clap, clap_builder, clap_lex, cmov, colorchoice, concurrent-queue, const-oid, core-foundation, core-foundation-sys, core-graphics, core-graphics-types, core-text, core_detect, cpufeatures, crc32fast, criterion, criterion-plot, crossbeam-deque, crossbeam-epoch, crossbeam-queue, crossbeam-utils, crypto-common, ctor, ctutils, data-url, digest, dirs, dirs-sys, displaydoc, document-features, dyn-clone, either, encoding_rs_io, enumn, env_filter, env_logger, equivalent, errno, etagere, euclid, event-listener, event-listener-strategy, fastrand, fdeflate, find-msvc-tools, fixedbitset, flate2, float-ord, fluent-bundle, fluent-langneg, fluent-syntax, flume, fnv, font-types, foreign-types, foreign-types-macros, foreign-types-shared, form_urlencoded, futf, futures, futures-channel, futures-concurrency, futures-core, futures-executor, futures-io, futures-lite, futures-macro, futures-sink, futures-task, futures-util, getrandom, gif, gimli, glam, glob, gpu-allocator, granit-parser, half, hash32, hashbrown, heapless, heck, html5ever, http, hybrid-array, idna, idna_adapter, image, image-webp, indexmap, intl-memoizer, intl_pluralrules, inventory, is_terminal_polyfill, itertools, itoa, jobserver, kurbo, lazy_static, libc, link-section, linktime-proc-macro, litrs, lock_api, log, lyon_geom, lyon_path, mac, markup5ever, markup5ever_rcdom, memmap2, mime, multiversion, multiversion-macros, multiversion_no_op, naga, naga-types, no_std_io2, nohash-hasher, normpath, notify-types, ntapi, num-bigint, num-derive, num-integer, num-rational, num-traits, num_cpus, object, obvhs, once_cell, once_cell_polyfill, page_size, parking, parking_lot, parking_lot_core, partition, paste, pastey, pathfinder_geometry, pathfinder_simd, percent-encoding, pin-project, pin-project-internal, pin-project-lite, piper, png, polling, pollster, polycool, ppv-lite86, presser, proc-macro-crate, proc-macro2, profiling, profiling-procmacros, proptest, proptest-macro, qoi, quick-error, quote, rand, rand_chacha, rand_core, rand_xorshift, range-alloc, raw-window-metal, rayon, rayon-core, rdst, read-fonts, ref-cast, ref-cast-impl, regex, regex-automata, regex-syntax, renderdoc-sys, resvg, ropey, roxmltree, rustc-demangle, rustc-hash, rustc_version, rustversion, rusty-fork, scopeguard, semver, serde, serde-saphyr, serde_core, serde_derive, serde_derive_internals, serde_json, serde_repr, serde_spanned, serde_urlencoded, sha2, shellexpand, shlex, signal-hook-registry, simdutf8, simplecss, siphasher, sirocco, skrifa, smallvec, smol, smol_str, stable_deref_trait, static_assertions, str_indices, string_cache, string_cache_codegen, svg_fmt, svgtypes, syn, sys-locale, target-features, tempfile, tendril, thiserror, thiserror-impl, thread_local, tinytemplate, toml, toml_datetime, toml_edit, toml_parser, toml_write, toml_writer, triomphe, ttf-parser, type-map, typenum, unarray, unic-langid, unic-langid-impl, unicase, unicode-bidi, unicode-id, unicode-script, unicode-segmentation, unicode-vo, unicode-width, url, usvg, utf-8, utf8_iter, utf8parse, utf_types, uuid, version_check, wait-timeout, waker-fn, wasm-bindgen, wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, web-time, weezl, wgpu, wgpu-core, wgpu-core-deps-apple, wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge, wgpu-types, winapi, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-registry, windows-result, windows-strings, windows-sys, windows-targets, windows-threading, windows_aarch64_msvc, windows_x86_64_msvc, xml5ever, zed-font-kit, zeroize, zeroize_derive |
+| MIT | aligned-vec, alloca, arg_enum_proc_macro, av-scenechange, base62, block2, built, bytes, cfg_aliases, color_quant, convert_case, core_maths, derive_more, derive_more-impl, embed-resource, equator, equator-macro, fax, float-cmp, fluent-uri, fontdb, globwalk, harfrust, http-body, imagesize, libm, loop9, lsp-types, markdown, maybe-rayon, mime_guess, new_debug_unreachable, nom, noop_proc_macro, objc-sys, objc2, objc2-app-kit, objc2-core-data, objc2-core-image, objc2-encode, objc2-foundation, objc2-metal, objc2-quartz-core, oorandom, ordered-float, phf, phf_codegen, phf_generator, phf_shared, pico-args, plotters, plotters-backend, plotters-svg, postage, precomputed-hash, rgb, rust-embed, rust-embed-impl, rust-embed-utils, rust-i18n, rust-i18n-macro, rust-i18n-support, schemars, schemars_derive, seahash, simd-adler32, simd_helpers, slab, spin, strict-num, strum, strum_macros, synstructure, sysinfo, taffy, tiff, tracing, tracing-attributes, tracing-core, vswhom, vswhom-sys, which, windows-capture, winnow, winreg, winresource, xmlwriter, y4m, zed-scap, zmij |
+| Apache-2.0 | borsh-derive, ciborium, ciborium-io, ciborium-ll, codespan-reporting, gpui, gpui-base, gpui-component, gpui-component-macros, gpui-fast, gpui-fast-apple, gpui-fast-d3d11, gpui-fast-macos, gpui-fast-macros, gpui-fast-platform, gpui-fast-scheduler, gpui-fast-windows, gpui-kit, gpui-kit-assets, gpui-macros, gpui-pre-macros, gpui_bench_metrics, gpui_derive_refineable, gpui_http_client, gpui_platform, gpui_platform_apple, gpui_platform_macos, gpui_platform_windows, gpui_refineable, gpui_renderer_d3d11, gpui_scheduler, gpui_shared_string, gpui_sum_tree, gpui_util, similar, spirv, unicode-linebreak |
+| MIT OR Apache-2.0 OR Zlib | bytemuck, bytemuck_derive, dispatch2, miniz_oxide, objc2-app-kit, objc2-cloud-kit, objc2-core-data, objc2-core-foundation, objc2-core-graphics, objc2-core-image, objc2-core-services, objc2-core-text, objc2-core-video, objc2-io-surface, objc2-metal, objc2-quartz-core, objc2-security, objc2-uniform-type-identifiers, objc2-user-notifications, raw-window-handle, tinyvec, zune-core, zune-inflate, zune-jpeg |
+| Unicode-3.0 | icu_collections, icu_locale_core, icu_locale_fallback, icu_locale_fallback_data, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, icu_segmenter, icu_segmenter_data, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive |
+| MIT OR Unlicense | aho-corasick, byteorder, byteorder-lite, globset, ignore, jiff, jiff-core, jiff-static, jiff-tzdb, jiff-tzdb-platform, memchr, same-file, termcolor, walkdir, winapi-util |
+| BSD-3-Clause | avif-serialize, exr, lebe, ravif, sha1_smol, tiny-skia, tiny-skia-path |
+| BSD-2-Clause | arrayref, av1-grain, rav1e, v_frame |
+| MIT OR Apache-2.0 OR BSD-2-Clause | mach2, zerocopy, zerocopy-derive |
+| Zlib | foldhash, slotmap, zlib-rs |
+| 0BSD | enum-iterator, enum-iterator-derive |
+| Apache-2.0 OR BSD-3-Clause | moxcms, pxfm |
+| MPL-2.0 | cbindgen, option-ext |
+| (Apache-2.0 OR MIT) AND BSD-3-Clause | encoding_rs |
+| (MIT OR Apache-2.0) AND Unicode-3.0 | unicode-ident |
+| Apache-2.0 OR BSL-1.0 | ryu |
+| Apache-2.0 OR CC0-1.0 | imgref |
+| Apache-2.0 OR CC0-1.0 OR MIT-0 | dunce |
+| Apache-2.0 OR GPL-2.0-only | self_cell |
+| Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | rustix |
+| BSL-1.0 | xxhash-rust |
+| CC0-1.0 | notify |
+| ISC | libloading |
+| MIT OR Apache-2.0 OR 0BSD | adler2 |
+<!-- third-party-licenses:end -->

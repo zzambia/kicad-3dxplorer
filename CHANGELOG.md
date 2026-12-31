@@ -25,6 +25,15 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.17.0 — 2026-12-31
+
+### Added
+- The source code is released under the MIT License (`LICENSE`, also in the
+  release zips; `license = "MIT"` in `Cargo.toml`).
+- README: a Licence section, a licence badge, and the list of every
+  third-party Rust library the program is built with, grouped by the licence
+  that applies, written by the new `tools/third_party_licenses.py`.
+
 ## 0.16.1 — 2026-12-31
 
 ### Changed

@@ -77,7 +77,7 @@ jobs:
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/kicad-3dxplorer.exe" $dir
-          Copy-Item README.md, CHANGELOG.md $dir
+          Copy-Item README.md, CHANGELOG.md, LICENSE $dir
           Copy-Item -Recurse locales "$dir/locales"
           Copy-Item -Recurse licenses "$dir/licenses"
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip"
@@ -122,7 +122,7 @@ jobs:
           dir="dist/$name"
           mkdir -p "$dir"
           cp "target/aarch64-apple-darwin/release/kicad-3dxplorer" "$dir/"
-          cp README.md CHANGELOG.md "$dir/"
+          cp README.md CHANGELOG.md LICENSE "$dir/"
           cp -R locales licenses "$dir/"
           (cd dist && zip -qr "$name.zip" "$name")
 
