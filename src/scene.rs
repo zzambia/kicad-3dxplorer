@@ -719,7 +719,28 @@ pub fn build(
         let model_start = tris.len();
         if !fp.models.is_empty() {
             st = ModelStatus::Missing;
-            for (m, path) in fp.models.iter().zip(&resolved[i]) {
+            // One file found for two model entries (a library model that is
+            // not installed, found by name as the project's own copy): draw it
+            // once, with the entry that names that very file.
+            let names_file = |m: &crate::pcb::Model3d, path: &std::path::Path| {
+                let stem = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+                path.file_name().map(|n| stem(&n.to_string_lossy()) == stem(&m.path)).unwrap_or(false)
+            };
+            let skip: Vec<bool> = fp
+                .models
+                .iter()
+                .zip(&resolved[i])
+                .enumerate()
+                .map(|(k, (m, path))| {
+                    let Some(path) = path else { return false };
+                    let twin = fp.models.iter().zip(&resolved[i]).enumerate().any(|(j, (mj, pj))| j != k && pj.as_ref() == Some(path) && (names_file(mj, path) && !names_file(m, path) || (names_file(mj, path) == names_file(m, path) && j < k)));
+                    twin
+                })
+                .collect();
+            for ((m, path), skip) in fp.models.iter().zip(&resolved[i]).zip(skip) {
+                if skip {
+                    continue;
+                }
                 if let Some(path) = path.clone() {
                     if let Some(mesh) = cache.get(&path) {
                         if opts.components && kind_on && opts.models {

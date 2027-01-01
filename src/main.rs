@@ -3148,6 +3148,64 @@ fn export(argv: &[String]) -> bool {
     true
 }
 
+/// `--part-boxes <board|-> <out.json>`: the box each component's 3D model
+/// fills on the board (KiCad coordinates, mm: x, y down, z up), for checking
+/// model placement against KiCad's own export. Add `--no-solder` to leave
+/// the solder joints out.
+fn part_boxes(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--part-boxes") else { return false };
+    let board = argv.get(i + 1).filter(|b| b.as_str() != "-").map(PathBuf::from);
+    let out = PathBuf::from(argv.get(i + 2).cloned().unwrap_or_else(|| "parts.json".into()));
+    let v = Viewer::new(board, None);
+    let Some(b) = v.board.as_ref() else { return true };
+    let mut boxes: Vec<Option<[f32; 6]>> = vec![None; b.footprints.len()];
+    for t in &v.scene.tris {
+        let Some(slot) = (t.obj as usize).checked_sub(1).and_then(|k| boxes.get_mut(k)) else { continue };
+        for p in &t.p {
+            let (x, y, z) = (p.x, -p.y, p.z);
+            let bx = slot.get_or_insert([x, x, y, y, z, z]);
+            *bx = [bx[0].min(x), bx[1].max(x), bx[2].min(y), bx[3].max(y), bx[4].min(z), bx[5].max(z)];
+        }
+    }
+    let map: serde_json::Map<String, serde_json::Value> = b
+        .footprints
+        .iter()
+        .zip(&boxes)
+        .filter_map(|(f, bx)| bx.map(|bx| (f.reference.clone(), serde_json::json!(bx))))
+        .collect();
+    if let Err(e) = std::fs::write(&out, serde_json::Value::Object(map).to_string()) {
+        eprintln!("{e}");
+    }
+    true
+}
+
+/// `--model-info <file.step|wrl>`: load a 3D model and print its size and
+/// where it sits, in millimetres (for checking model placement).
+fn model_info(argv: &[String]) -> bool {
+    let Some(i) = argv.iter().position(|a| a == "--model-info") else { return false };
+    let Some(path) = argv.get(i + 1) else { return true };
+    let t = Instant::now();
+    match vrml::load_any(std::path::Path::new(path)) {
+        Some(m) => {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for (tri, _) in &m.tris {
+                for v in tri {
+                    for (k, c) in [v.x, v.y, v.z].into_iter().enumerate() {
+                        lo[k] = lo[k].min(c * m.unit);
+                        hi[k] = hi[k].max(c * m.unit);
+                    }
+                }
+            }
+            println!("{path}: {} triangles, loaded in {:.0} ms", m.tris.len(), t.elapsed().as_secs_f32() * 1000.0);
+            println!("  x {:.3} .. {:.3}  (size {:.3})", lo[0], hi[0], hi[0] - lo[0]);
+            println!("  y {:.3} .. {:.3}  (size {:.3})", lo[1], hi[1], hi[1] - lo[1]);
+            println!("  z {:.3} .. {:.3}  (size {:.3})", lo[2], hi[2], hi[2] - lo[2]);
+        }
+        None => println!("{path}: could not be read"),
+    }
+    true
+}
+
 /// `--sheet <board|-> <out.pdf|png|jpg> [current|four]`: make an A4 drawing sheet without a window.
 fn export_sheet_cli(argv: &[String]) -> bool {
     let Some(i) = argv.iter().position(|a| a == "--sheet") else { return false };
@@ -3277,7 +3335,7 @@ fn main() {
     if mcp::serve(&argv) {
         return;
     }
-    if bench(&argv) || dump_triangles(&argv) || export(&argv) || export_sheet_cli(&argv) {
+    if model_info(&argv) || part_boxes(&argv) || bench(&argv) || dump_triangles(&argv) || export(&argv) || export_sheet_cli(&argv) {
         return;
     }
     let style = arg_style(&argv);

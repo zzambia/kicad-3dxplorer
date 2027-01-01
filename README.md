@@ -184,6 +184,8 @@ option takes a board, `-` means the example board.
 | `--export <board> <picture.png\|jpg>` | Save a picture of the 3D view and exit, without a window (default `view.png`); add `--gpu` to draw it on the graphics card, `--moving` for the quick picture shown while turning |
 | `--sheet <board> <out.pdf\|png\|jpg> [current\|four]` | Make an A4 sheet and exit, without a window (default `sheet.pdf`, four views) |
 | `--bench <board> <report.txt>` | Time the 3D renderer without a window, stage by stage, and write a report |
+| `--model-info <file.step\|wrl>` | Load one 3D model and print its size and where it sits, in millimetres |
+| `--part-boxes <board\|-> <out.json>` | Write the box each component's 3D model fills on the board (KiCad coordinates), for checking model placement against KiCad's own export; add `--no-solder` to leave the solder joints out |
 | `--dump-triangles <board\|-> <file>` | Write the camera and all triangles of the scene to a binary file, for comparing path tracers; see [`docs/PATHTRACERS.md`](docs/PATHTRACERS.md) |
 | `--profile <report.txt> [frames]` | Turn the board by itself as if dragged and report where each frame's time goes (interface, 3D stages, GPU upload); see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
 | `--cpu` | Start with the processor renderer instead of the graphics card |

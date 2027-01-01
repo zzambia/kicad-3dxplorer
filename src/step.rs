@@ -1651,6 +1651,7 @@ pub fn load(path: &Path) -> Option<StepMesh> {
     }
     let placer = Placer::new(&m);
     let mut solid_xf: HashMap<usize, Vec<Xf>> = HashMap::new();
+    let mm = length_unit_mm(&m, &placer, face_solid.values().copied());
 
     let mut tris = Vec::new();
     let mut face_ids: Vec<usize> = ents.iter().filter(|(_, e)| e.name == "ADVANCED_FACE" || e.name == "FACE_SURFACE").map(|(i, _)| *i).collect();
@@ -1741,7 +1742,7 @@ pub fn load(path: &Path) -> Option<StepMesh> {
         for xf in &xfs {
             for t in &out {
                 tris.push((t.map(|p| {
-                    let q = xf.apply(p);
+                    let q = xf.apply(p).mul(mm);
                     v3(q.x as f32, q.y as f32, q.z as f32)
                 }), colour));
             }
@@ -1750,6 +1751,92 @@ pub fn load(path: &Path) -> Option<StepMesh> {
     (!tris.is_empty()).then_some(StepMesh { tris })
 }
 
+/// Millimetres per unit of a length unit entity: an SI unit (metre with a
+/// prefix) or a unit based on another (an inch is 0.0254 metre).
+fn unit_mm(m: &Model, id: usize, depth: u32) -> Option<f64> {
+    if depth > 4 {
+        return None;
+    }
+    let e = m.ent(id)?;
+    let simple = [(e.name.clone(), e.args.clone())];
+    let parts: &[(String, Vec<Arg>)] = if e.name.is_empty() { &e.parts } else { &simple };
+    for (n, a) in parts {
+        if n == "SI_UNIT" {
+            let word = |x: Option<&Arg>| match x {
+                Some(Arg::Enum(w)) => w.trim_matches('.').to_ascii_uppercase(),
+                _ => String::new(),
+            };
+            if word(a.get(1)) != "METRE" {
+                return None;
+            }
+            return Some(match word(a.first()).as_str() {
+                "MILLI" => 1.0,
+                "CENTI" => 10.0,
+                "DECI" => 100.0,
+                "MICRO" => 1e-3,
+                "NANO" => 1e-6,
+                "KILO" => 1e6,
+                _ => 1000.0,
+            });
+        }
+        if n == "CONVERSION_BASED_UNIT" {
+            let mwu = m.ent(a.get(1)?.r()?)?;
+            let v = mwu.args.first()?.f()?;
+            return Some(v * unit_mm(m, mwu.args.get(1)?.r()?, depth + 1)?);
+        }
+    }
+    None
+}
+
+/// Millimetres per length unit of a representation context, from its
+/// GLOBAL_UNIT_ASSIGNED_CONTEXT.
+fn context_mm(m: &Model, ctx: usize) -> Option<f64> {
+    let e = m.ent(ctx)?;
+    let units = e.parts.iter().find(|(n, _)| n == "GLOBAL_UNIT_ASSIGNED_CONTEXT").map(|(_, a)| a)?;
+    for u in units.first()?.list() {
+        let Some(id) = u.r() else { continue };
+        let is_length = m.ent(id).map(|x| x.parts.iter().any(|(n, _)| n == "LENGTH_UNIT") || x.name == "LENGTH_UNIT").unwrap_or(false);
+        if is_length {
+            return unit_mm(m, id, 0);
+        }
+    }
+    None
+}
+
+/// The length unit the model's solids are drawn in, in millimetres (1 when
+/// it cannot be told). Most files use millimetres; some use inches or metres.
+fn length_unit_mm(m: &Model, placer: &Placer, solids: impl Iterator<Item = usize>) -> f64 {
+    let mut votes: Vec<(f64, usize)> = Vec::new();
+    fn vote(votes: &mut Vec<(f64, usize)>, f: f64) {
+        if f.is_finite() && f > 1e-7 && f < 1e7 {
+            match votes.iter_mut().find(|(v, _)| (*v / f - 1.0).abs() < 1e-6) {
+                Some((_, n)) => *n += 1,
+                None => votes.push((f, 1)),
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for solid in solids {
+        for rep in placer.rep_of_item.get(&solid).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if seen.insert(*rep) {
+                if let Some(f) = m.ent(*rep).and_then(|r| r.args.get(2)).and_then(|x| x.r()).and_then(|c| context_mm(m, c)) {
+                    vote(&mut votes, f);
+                }
+            }
+        }
+    }
+    if votes.is_empty() {
+        // No solid says: any context with units.
+        for (id, e) in m.e.iter() {
+            if e.parts.iter().any(|(n, _)| n == "GLOBAL_UNIT_ASSIGNED_CONTEXT") {
+                if let Some(f) = context_mm(m, *id) {
+                    vote(&mut votes, f);
+                }
+            }
+        }
+    }
+    votes.into_iter().max_by_key(|(_, n)| *n).map(|(f, _)| f).unwrap_or(1.0)
+}
 
 /// Rigid transform: columns are the rotated axes, plus a translation.
 #[derive(Clone, Copy)]
@@ -1799,7 +1886,40 @@ impl Placer {
         let mut rep_of_item: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut same: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut up: HashMap<usize, Vec<(usize, Xf)>> = HashMap::new();
-        for (id, e) in m.e.iter() {
+        // Which representation is the component's (the child's) in each
+        // placement, from the assembly structure: a context-dependent shape
+        // representation names the placement and the assembly usage
+        // (parent and child product definitions); each product definition's
+        // shape has its representation. Exporters do not agree on which side
+        // of the placement is the child (SolidWorks writes it second).
+        // Entities in file order, so the result never depends on hashing.
+        let mut ids: Vec<usize> = m.e.keys().copied().collect();
+        ids.sort_unstable();
+        let mut reps_of_pd: HashMap<usize, Vec<usize>> = HashMap::new();
+        for id in &ids {
+            let e = &m.e[id];
+            if e.name == "SHAPE_DEFINITION_REPRESENTATION" {
+                let pds = e.args.first().and_then(|x| x.r()).and_then(|r| m.ent(r));
+                let pd = pds.and_then(|p| p.args.get(2)).and_then(|x| x.r());
+                if let (Some(pd), Some(rep)) = (pd, e.args.get(1).and_then(|x| x.r())) {
+                    reps_of_pd.entry(pd).or_default().push(rep);
+                }
+            }
+        }
+        let mut child_of_rel: HashMap<usize, Vec<usize>> = HashMap::new();
+        for id in &ids {
+            let e = &m.e[id];
+            if e.name == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
+                let rel = e.args.first().and_then(|x| x.r());
+                let nauo = e.args.get(1).and_then(|x| x.r()).and_then(|r| m.ent(r)).and_then(|p| p.args.get(2)).and_then(|x| x.r()).and_then(|r| m.ent(r));
+                let child_pd = nauo.filter(|n| n.name.ends_with("ASSEMBLY_USAGE_OCCURRENCE")).and_then(|n| n.args.get(4)).and_then(|x| x.r());
+                if let (Some(rel), Some(reps)) = (rel, child_pd.and_then(|pd| reps_of_pd.get(&pd))) {
+                    child_of_rel.insert(rel, reps.clone());
+                }
+            }
+        }
+        for id in &ids {
+            let (id, e) = (id, &m.e[id]);
             if e.name.ends_with("SHAPE_REPRESENTATION") && e.name != "SHAPE_DEFINITION_REPRESENTATION" {
                 for it in e.args.get(1).map(|a| a.list()).unwrap_or(&[]) {
                     if let Some(r) = it.r() {
@@ -1813,6 +1933,25 @@ impl Placer {
                     same.entry(b).or_default().push(a);
                 }
             }
+        }
+        // Whether representation `a` shares its space with `b`.
+        let linked = |a: usize, b: usize| -> bool {
+            let (mut seen, mut todo) = (vec![a], vec![a]);
+            while let Some(r) = todo.pop() {
+                if r == b {
+                    return true;
+                }
+                for n in same.get(&r).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    if !seen.contains(n) && seen.len() < 64 {
+                        seen.push(*n);
+                        todo.push(*n);
+                    }
+                }
+            }
+            false
+        };
+        for id in &ids {
+            let (id, e) = (id, &m.e[id]);
             if e.name.is_empty() {
                 let rel = e.parts.iter().find(|(n, _)| n == "REPRESENTATION_RELATIONSHIP");
                 let wt = e.parts.iter().find(|(n, _)| n == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
@@ -1821,11 +1960,17 @@ impl Placer {
                     let parent = ra.get(3).and_then(|x| x.r());
                     let idt = ta.first().and_then(|x| x.r()).and_then(|r| m.ent(r));
                     if let (Some(c), Some(p), Some(idt)) = (child, parent, idt) {
+                        // Usually the child is the first representation and the
+                        // first transformation item sits in it; swapped when the
+                        // assembly says the second one is the child.
+                        let swapped = child_of_rel.get(id).map(|ks| !ks.iter().any(|&k| linked(k, c)) && ks.iter().any(|&k| linked(k, p))).unwrap_or(false);
+                        let (c, p) = if swapped { (p, c) } else { (c, p) };
                         let f1 = idt.args.get(2).and_then(|x| x.r()).and_then(|r| m.frame(r));
                         let f2 = idt.args.get(3).and_then(|x| x.r()).and_then(|r| m.frame(r));
                         let t1 = f1.map(|f| Xf::from_frame(&f)).unwrap_or(Xf::IDENTITY);
                         let t2 = f2.map(|f| Xf::from_frame(&f)).unwrap_or(Xf::IDENTITY);
-                        up.entry(c).or_default().push((p, t2.then_after(&t1.inverse())));
+                        let (in_child, in_parent) = if swapped { (t2, t1) } else { (t1, t2) };
+                        up.entry(c).or_default().push((p, in_parent.then_after(&in_child.inverse())));
                     }
                 }
             }
@@ -1833,9 +1978,11 @@ impl Placer {
         Placer { rep_of_item, same, up }
     }
 
-    fn rep_placements(&self, rep: usize, depth: u32) -> Vec<Xf> {
+    /// Where representation `rep` sits in the top-level assembly: one
+    /// transform per instance; None when it is not placed in any assembly.
+    fn placed(&self, rep: usize, depth: u32) -> Option<Vec<Xf>> {
         if depth > 16 {
-            return vec![Xf::IDENTITY];
+            return None;
         }
         // All representations in the same space as `rep`.
         let mut class = vec![rep];
@@ -1856,25 +2003,25 @@ impl Placer {
         let mut out = Vec::new();
         for r in &class {
             for (parent, t) in self.up.get(r).map(|v| v.as_slice()).unwrap_or(&[]) {
-                for p in self.rep_placements(*parent, depth + 1) {
+                let above = self.placed(*parent, depth + 1).unwrap_or_else(|| vec![Xf::IDENTITY]);
+                for p in above {
                     out.push(p.then_after(t));
                     if out.len() > 256 {
-                        return out;
+                        return Some(out);
                     }
                 }
             }
         }
-        if out.is_empty() {
-            out.push(Xf::IDENTITY);
-        }
-        out
+        (!out.is_empty()).then_some(out)
     }
 
+    /// Where a solid is drawn. A solid can be listed in several
+    /// representations (its part's shape, and also, say, a "shape aspect"
+    /// used only for properties); the one placed in the assembly counts.
     fn placements(&self, solid: usize) -> Vec<Xf> {
-        match self.rep_of_item.get(&solid).and_then(|v| v.first()) {
-            Some(rep) => self.rep_placements(*rep, 0),
-            None => vec![Xf::IDENTITY],
-        }
+        let mut reps = self.rep_of_item.get(&solid).cloned().unwrap_or_default();
+        reps.sort_unstable();
+        reps.iter().find_map(|&r| self.placed(r, 0)).unwrap_or_else(|| vec![Xf::IDENTITY])
     }
 }
 

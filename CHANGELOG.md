@@ -25,6 +25,33 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.18.0 — 2027-01-01
+
+### Fixed
+- STEP models that are assemblies exported by SolidWorks (which lists the
+  component second in its placements) were drawn without their placement:
+  parts whose board offset relies on it, like a Bourns SPM7054 inductor with
+  a 57 mm offset, appeared far off the board. The component side is now taken
+  from the assembly's own parent/child record.
+- STEP models in inches (or metres) were drawn as if in millimetres, e.g. a
+  Same Sky MSD-1-A microSD socket came out 0.6 mm wide. The length unit of the
+  model is now read and converted.
+- A solid listed in more than one representation of a STEP file could be
+  placed differently from one run to the next (e.g. a TI QFN standing on its
+  edge); the representation placed in the assembly is now always used.
+- A footprint whose two 3D model entries end up at the same file (a library
+  model that is not installed, found by name as the project's own copy, or
+  the same model listed twice) draws that file once, with the entry that
+  names it.
+
+### Added
+- `--model-info <file>` and `--part-boxes <board> <out.json>`: developer
+  options to check model sizes and placement. Checked against KiCad 10's own
+  export, part by part: 285 of 288 parts of one board and all comparable
+  parts of another agree within 0.15 mm (the rest differ only by solder balls
+  of BGA packages, which are not drawn, or by a second library model KiCad 10
+  could not find).
+
 ## 0.17.0 — 2026-12-31
 
 ### Added
