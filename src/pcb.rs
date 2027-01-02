@@ -104,6 +104,8 @@ pub struct Pad {
     /// Drill size (w, h); equal for round holes.
     pub drill: Option<(f64, f64)>,
     pub plated: bool,
+    /// Net (index into `Board::nets`; 0 = no net).
+    pub net: u32,
 }
 
 impl Pad {
@@ -192,6 +194,44 @@ pub struct Via {
     pub pos: P,
     pub size: f64,
     pub drill: f64,
+    pub net: u32,
+    /// First and last copper layer it joins (both outer layers for a through via).
+    pub layers: (String, String),
+}
+
+/// A copper track: a straight segment or an arc (as a polyline).
+#[derive(Clone, Debug)]
+pub struct Track {
+    pub layer: String,
+    pub pts: Vec<P>,
+    pub width: f64,
+    pub net: u32,
+}
+
+/// What a layer of the stackup is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerKind {
+    Silk,
+    Paste,
+    Mask,
+    Copper,
+    Dielectric,
+}
+
+/// One layer of the board's stackup, top to bottom.
+#[derive(Clone, Debug)]
+pub struct StackLayer {
+    /// KiCad name: "F.Cu", "In1.Cu", "dielectric 1", "F.Mask"…
+    pub name: String,
+    pub kind: LayerKind,
+    /// Millimetres (0 when the stackup does not say).
+    pub thickness: f64,
+    /// "FR4", "prepreg", "core"… (empty when unknown).
+    pub material: String,
+    /// The colour name in the stackup ("Green", "FR4 natural"…), if any.
+    pub color: String,
+    /// The name the designer gave the layer ("GND1"), if any.
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -211,9 +251,61 @@ pub struct Board {
     pub footprints: Vec<Footprint>,
     pub vias: Vec<Via>,
     pub zones: Vec<(String, Vec<P>)>,
+    /// Net of each zone fill in `zones`.
+    pub zone_nets: Vec<u32>,
     pub track_count: usize,
+    /// Copper tracks with their nets.
+    pub tracks: Vec<Track>,
+    /// Net names; index 0 is "no net".
+    pub nets: Vec<String>,
+    /// Copper layers, top to bottom.
+    pub copper_names: Vec<String>,
+    /// The layer stack, top to bottom (from the board's stackup, or a plain
+    /// one made from its copper layers and thickness).
+    pub stackup: Vec<StackLayer>,
+    net_ids: std::collections::HashMap<String, u32>,
+    net_nums: std::collections::HashMap<i64, u32>,
     pub bbox: BBox,
     pub outline_estimated: bool,
+}
+
+impl Board {
+    fn intern_net(&mut self, name: &str) -> u32 {
+        if name.is_empty() {
+            return 0;
+        }
+        if self.nets.is_empty() {
+            self.nets.push(String::new());
+        }
+        if let Some(&i) = self.net_ids.get(name) {
+            return i;
+        }
+        let i = self.nets.len() as u32;
+        self.nets.push(name.to_string());
+        self.net_ids.insert(name.to_string(), i);
+        i
+    }
+
+    /// The net of an item: `(net 3)` and `(net 3 "GND")` (KiCad 5 to 9, with
+    /// the board's net table) or `(net "GND")` (KiCad 10).
+    fn net_of(&mut self, n: &Sx) -> u32 {
+        let Some(net) = n.child("net") else { return 0 };
+        let (a0, a1) = (net.arg(0), net.arg(1));
+        match (a0.and_then(|v| v.parse::<i64>().ok()), a1) {
+            (Some(num), Some(name)) => {
+                let i = self.intern_net(name);
+                self.net_nums.entry(num).or_insert(i);
+                i
+            }
+            (Some(num), None) => self.net_nums.get(&num).copied().unwrap_or(0),
+            (None, _) => a0.map(|name| self.intern_net(name)).unwrap_or(0),
+        }
+    }
+
+    /// Index of a copper layer in `copper_names` (top = 0).
+    pub fn copper_index(&self, layer: &str) -> Option<usize> {
+        self.copper_names.iter().position(|l| l == layer)
+    }
 }
 
 /// A 2D placement: rotation in degrees (counter-clockwise as seen on screen)
@@ -519,7 +611,7 @@ fn xyz(n: Option<&Sx>, default: f64) -> [f64; 3] {
     [x.f(0).unwrap_or(default), x.f(1).unwrap_or(default), x.f(2).unwrap_or(default)]
 }
 
-fn parse_pad(n: &Sx, place: Xf) -> Option<Pad> {
+fn parse_pad(n: &Sx, place: Xf, board: &mut Board) -> Option<Pad> {
     let number = n.arg(0).unwrap_or("").to_string();
     let kind = n.arg(1).unwrap_or("smd");
     let shape_name = n.arg(2).unwrap_or("rect");
@@ -571,6 +663,7 @@ fn parse_pad(n: &Sx, place: Xf) -> Option<Pad> {
         layers: expand_layers(&layers),
         drill: if kind == "smd" || kind == "connect" { None } else { drill },
         plated: kind == "thru_hole",
+        net: board.net_of(n),
     })
 }
 
@@ -636,7 +729,7 @@ fn parse_footprint(n: &Sx, board: &mut Board) {
                 }
             }
             "pad" => {
-                if let Some(p) = parse_pad(c, place) {
+                if let Some(p) = parse_pad(c, place, board) {
                     fp.pads.push(p);
                 }
             }
@@ -748,6 +841,66 @@ fn build_outline(edges: &[Prim]) -> Vec<Vec<P>> {
     loops
 }
 
+/// The board's layer stack, top to bottom: the stackup in the board's setup
+/// when there is one, else silkscreen, mask, copper layers with equal
+/// dielectrics between them (the board thickness shared out), mask, silkscreen.
+fn read_stackup(root: &Sx, labels: &std::collections::HashMap<String, String>, board: &Board) -> Vec<StackLayer> {
+    let kind_of = |name: &str, ty: &str| -> LayerKind {
+        let ty = ty.to_ascii_lowercase();
+        if name.ends_with(".Cu") || ty == "copper" {
+            LayerKind::Copper
+        } else if name.ends_with(".SilkS") || ty.contains("silk") {
+            LayerKind::Silk
+        } else if name.ends_with(".Paste") || ty.contains("paste") {
+            LayerKind::Paste
+        } else if name.ends_with(".Mask") || ty.contains("mask") {
+            LayerKind::Mask
+        } else {
+            LayerKind::Dielectric
+        }
+    };
+    let mut out = Vec::new();
+    if let Some(st) = root.child("setup").and_then(|s| s.child("stackup")) {
+        for l in st.children("layer") {
+            let Some(name) = l.arg(0).map(normalize_layer) else { continue };
+            let ty = l.child_str("type").unwrap_or("");
+            let kind = kind_of(&name, ty);
+            let material = l.child_str("material").map(|m| m.to_string()).unwrap_or_else(|| if kind == LayerKind::Dielectric { ty.to_string() } else { String::new() });
+            out.push(StackLayer {
+                label: labels.get(&name).cloned().unwrap_or_default(),
+                thickness: l.child_f("thickness").unwrap_or(0.0),
+                color: l.child_str("color").unwrap_or("").to_string(),
+                material: if kind == LayerKind::Dielectric && !ty.is_empty() && material != ty { format!("{ty}, {material}") } else { material },
+                kind,
+                name,
+            });
+        }
+    }
+    if out.iter().filter(|l| l.kind == LayerKind::Copper).count() >= 2 {
+        return out;
+    }
+    // No stackup: a plain one.
+    let layer = |name: &str, kind: LayerKind, thickness: f64, material: &str| StackLayer {
+        name: name.to_string(),
+        kind,
+        thickness,
+        material: material.to_string(),
+        color: String::new(),
+        label: labels.get(name).cloned().unwrap_or_default(),
+    };
+    let cu = &board.copper_names;
+    let gap = ((board.thickness - cu.len() as f64 * 0.035) / (cu.len().max(2) - 1) as f64).max(0.05);
+    let mut out = vec![layer("F.SilkS", LayerKind::Silk, 0.0, ""), layer("F.Paste", LayerKind::Paste, 0.0, ""), layer("F.Mask", LayerKind::Mask, 0.01, "")];
+    for (i, c) in cu.iter().enumerate() {
+        if i > 0 {
+            out.push(layer(&format!("dielectric {i}"), LayerKind::Dielectric, gap, "FR4"));
+        }
+        out.push(layer(c, LayerKind::Copper, 0.035, ""));
+    }
+    out.extend([layer("B.Mask", LayerKind::Mask, 0.01, ""), layer("B.Paste", LayerKind::Paste, 0.0, ""), layer("B.SilkS", LayerKind::Silk, 0.0, "")]);
+    out
+}
+
 pub fn parse_board(src: &str, name: &str) -> Result<Board, String> {
     let root = sexpr::parse(src)?;
     let kind = root.name().unwrap_or("");
@@ -766,14 +919,33 @@ pub fn parse_board(src: &str, name: &str) -> Result<Board, String> {
         board.company = field("company");
         board.comments = tb.children("comment").filter_map(|c| c.arg(1).map(|s| s.to_string())).filter(|s| !s.is_empty()).collect();
     }
+    let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     if let Some(layers) = root.child("layers") {
-        board.copper_layers = layers
-            .items()
-            .iter()
-            .skip(1)
-            .filter(|l| l.arg(0).map(|n| n.ends_with(".Cu")).unwrap_or(false))
-            .count();
+        for l in layers.items().iter().skip(1) {
+            let Some(name) = l.arg(0) else { continue };
+            if name.ends_with(".Cu") {
+                board.copper_names.push(name.to_string());
+            }
+            // A name the designer gave (like "GND1"), not KiCad's long form
+            // of the standard name (like "F.Silkscreen").
+            if let Some(user) = l.arg(2).filter(|u| !u.is_empty() && *u != name && !u.contains('.')) {
+                labels.insert(normalize_layer(name), user.to_string());
+            }
+        }
+        board.copper_layers = board.copper_names.len();
     }
+    if board.copper_names.is_empty() {
+        board.copper_names = vec!["F.Cu".into(), "B.Cu".into()];
+        board.copper_layers = 2;
+    }
+    // KiCad 5 to 9: the board's net table (number, name) comes first.
+    for c in root.children("net") {
+        if let (Some(num), Some(name)) = (c.arg(0).and_then(|v| v.parse::<i64>().ok()), c.arg(1)) {
+            let i = board.intern_net(name);
+            board.net_nums.insert(num, i);
+        }
+    }
+    board.stackup = read_stackup(&root, &labels, &board);
     for c in root.items().iter().skip(1) {
         let Some(name) = c.name() else { continue };
         match name {
@@ -790,33 +962,49 @@ pub fn parse_board(src: &str, name: &str) -> Result<Board, String> {
             "segment" => {
                 if let (Some(a), Some(b)) = (c.child_xy("start"), c.child_xy("end")) {
                     let w = c.child_f("width").unwrap_or(0.25);
-                    board.drawings.push(Drawing { layer: layer_of(c), prim: Prim::Line { a, b, w } });
+                    let (layer, net) = (layer_of(c), board.net_of(c));
+                    board.drawings.push(Drawing { layer: layer.clone(), prim: Prim::Line { a, b, w } });
+                    board.tracks.push(Track { layer, pts: vec![a, b], width: w, net });
                     board.track_count += 1;
                 }
             }
             "arc" => {
                 if let (Some(s), Some(m), Some(e)) = (c.child_xy("start"), c.child_xy("mid"), c.child_xy("end")) {
                     let w = c.child_f("width").unwrap_or(0.25);
-                    board.drawings.push(Drawing { layer: layer_of(c), prim: Prim::Path { pts: arc3(s, m, e), w } });
+                    let (layer, net, pts) = (layer_of(c), board.net_of(c), arc3(s, m, e));
+                    board.drawings.push(Drawing { layer: layer.clone(), prim: Prim::Path { pts: pts.clone(), w } });
+                    board.tracks.push(Track { layer, pts, width: w, net });
                     board.track_count += 1;
                 }
             }
             "via" => {
                 if let Some(pos) = c.child_xy("at") {
+                    let first = board.copper_names.first().cloned().unwrap_or_else(|| "F.Cu".into());
+                    let last = board.copper_names.last().cloned().unwrap_or_else(|| "B.Cu".into());
+                    let span = c.child("layers").map(|l| (l.arg(0).map(normalize_layer), l.arg(1).map(normalize_layer)));
+                    let layers = match span {
+                        Some((Some(a), Some(b))) => (a, b),
+                        _ => (first, last),
+                    };
+                    let net = board.net_of(c);
                     board.vias.push(Via {
                         pos,
                         size: c.child_f("size").unwrap_or(0.8),
                         drill: c.child_f("drill").unwrap_or(0.4),
+                        net,
+                        layers,
                     });
                 }
             }
             "zone" => {
                 let zone_layer = layer_of(c);
+                let net = board.net_of(c);
                 for fpoly in c.children("filled_polygon") {
                     let layer = fpoly.child_str("layer").map(normalize_layer).unwrap_or_else(|| zone_layer.clone());
                     let pts = parse_pts(fpoly);
                     if pts.len() >= 3 {
                         board.zones.push((layer, pts));
+                        board.zone_nets.push(net);
                     }
                 }
             }

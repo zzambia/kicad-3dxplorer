@@ -24,6 +24,17 @@ pub struct SceneOptions {
     pub dnp: bool,
 }
 
+/// The layer stack view and net highlight (see stack.rs).
+#[derive(Default)]
+pub struct Layers {
+    /// Flat shapes of every layer, made once per board when first needed.
+    pub geo: Option<Arc<crate::stack::StackGeo>>,
+    /// Draw the board as its layer stack.
+    pub stack: Option<crate::stack::StackView>,
+    /// Net drawn highlighted over the ordinary board.
+    pub net: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelStatus {
     Loaded(PathBuf),
@@ -633,10 +644,18 @@ pub fn build(
     bottom: Arc<Texture>,
     opts: &SceneOptions,
     cache: &mut ModelCache,
+    layers: &Layers,
 ) -> (Scene, BuildInfo) {
     let t = board.thickness;
     let cv = &masks.cv;
     let mut tris: Vec<Tri> = Vec::new();
+    // The layer stack instead of the textured board: each layer at its depth,
+    // maybe pulled apart; components move with the outer layers.
+    let mut shifts = (0.0, 0.0);
+    if let (Some(view), Some(geo)) = (&layers.stack, &layers.geo) {
+        shifts = crate::stack::add_stack(&mut tris, board, geo, view);
+    }
+    let slab = layers.stack.is_none();
 
     // Board faces, textured; pixels outside the outline or in holes are transparent.
     let (ox, oy) = cv.origin;
@@ -645,7 +664,7 @@ pub fn build(
     // close, which made silkscreen and hole walls flicker through the surface.
     let tile = (wmm.max(hmm) / 96.0).clamp(0.5, 2.0);
     let (nx, ny) = ((wmm / tile).ceil().max(1.0) as usize, (hmm / tile).ceil().max(1.0) as usize);
-    for (z, tex) in [(t, 0i8), (0.0, 1i8)] {
+    for (z, tex) in [(t, 0i8), (0.0, 1i8)].into_iter().filter(|_| slab) {
         for j in 0..ny {
             for i in 0..nx {
                 let (u0, u1) = (i as f64 / nx as f64, (i + 1) as f64 / nx as f64);
@@ -665,7 +684,7 @@ pub fn build(
         }
     }
     // Silkscreen as real geometry just above / below the board faces.
-    if let Some(col) = opts.silk {
+    if let Some(col) = opts.silk.filter(|_| slab) {
         for d in &board.drawings {
             let z = match d.layer.as_str() {
                 "F.SilkS" => t + 0.012,
@@ -679,18 +698,23 @@ pub fn build(
             }
         }
     }
+    // A highlighted net over the ordinary board.
+    if let (true, Some(geo), Some(net)) = (slab, &layers.geo, layers.net) {
+        crate::stack::add_net_overlay(&mut tris, board, geo, net);
+    }
     // Cut edges.
-    for lp in &board.outline {
+    for lp in board.outline.iter().filter(|_| slab) {
         add_walls(&mut tris, lp, 0.0, t, [0.62, 0.56, 0.36], 0, 0.0);
     }
     // Hole walls, stopping just short of the faces so their rims never touch the surface.
     let plated = [0.82, 0.66, 0.34];
     let bare = [0.42, 0.38, 0.26];
     let (hz0, hz1) = (0.01, t - 0.01);
-    for v in &board.vias {
+    let exploded = layers.stack.as_ref().map(|v| v.explode > 0.001).unwrap_or(false);
+    for v in board.vias.iter().filter(|_| !exploded) {
         add_walls(&mut tris, &capsule_loop(v.pos, v.pos, v.drill / 2.0), hz0, hz1, plated, 0, 0.3);
     }
-    for fp in &board.footprints {
+    for fp in board.footprints.iter().filter(|_| !exploded) {
         for pad in &fp.pads {
             if let Some((a, b, r)) = pad.hole() {
                 add_walls(&mut tris, &capsule_loop(a, b, r), hz0, hz1, if pad.plated { plated } else { bare }, 0, 0.3);
@@ -768,6 +792,15 @@ pub fn build(
             }
         }
         status.push(st);
+        // Exploded stack: the part rides on its side's outer layer.
+        let dz = if fp.back { shifts.1 } else { shifts.0 } as f32;
+        if dz != 0.0 {
+            for tr in &mut tris[model_start..] {
+                for p in &mut tr.p {
+                    p.z += dz;
+                }
+            }
+        }
     }
 
     // Frame the board plus whatever stands on it.

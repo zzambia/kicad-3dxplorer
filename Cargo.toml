@@ -1,6 +1,6 @@
 [package]
 name = "kicad-3dxplorer"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2021"
 description = "KiCad 3Dxplorer: a 3D viewer for KiCad boards, written in Rust with GPUI-Kit"
 readme = "README.md"
@@ -30,6 +30,7 @@ serde_json = "1"
 rayon = "1.12.0"
 sys-locale = "0.3"
 unic-langid = "0.9"
+earcut = "0.4.13"
 
 [target.'cfg(windows)'.dependencies]
 # The Direct3D 11 path tracer's acceleration structure (CWBVH).

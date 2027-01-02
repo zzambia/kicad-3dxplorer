@@ -245,6 +245,33 @@ pub fn tools() -> Value {
             } }
         },
         {
+            "name": "list_nets",
+            "description": "The board's nets (electrical connections) with their pad counts, vias, track length and copper layers.",
+            "inputSchema": { "type": "object", "properties": {
+                "filter": { "type": "string", "description": "Only nets whose name contains this text (case-insensitive)" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Default 300" }
+            } }
+        },
+        {
+            "name": "highlight_net",
+            "description": "Highlight one net on every copper layer (tracks, pads, vias, zones), by name; an empty name stops highlighting. Returns facts about the net.",
+            "inputSchema": { "type": "object", "properties": { "net": { "type": "string" } }, "required": ["net"] }
+        },
+        {
+            "name": "set_layer_stack",
+            "description": "Show the board as its layer stack (copper, insulating layers, solder mask, silkscreen, to scale), pull the layers apart, and change each layer's visibility, opacity and colour, or show one layer alone. Returns the stack, top to bottom.",
+            "inputSchema": { "type": "object", "properties": {
+                "show": { "type": "boolean", "description": "true: layer stack; false: the ordinary board" },
+                "explode": { "type": "number", "minimum": 0, "maximum": 1, "description": "How far apart the layers are (0 = together)" },
+                "layer": { "type": "string", "description": "Layer to change (e.g. F.Cu, In1.Cu, dielectric 2, F.Mask)" },
+                "visible": { "type": "boolean" },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "color": { "type": "string", "description": "#rrggbb" },
+                "solo": { "type": "boolean", "description": "Show only `layer` (false: show the others again)" },
+                "show_all": { "type": "boolean", "description": "Make every layer visible again" }
+            } }
+        },
+        {
             "name": "measure",
             "description": "Distance between two points or components, with ΔX, ΔY, ΔZ. Kept as a measurement drawn on the view unless keep is false.",
             "inputSchema": { "type": "object", "properties": { "from": point, "to": point, "keep": { "type": "boolean" } }, "required": ["from", "to"] }
@@ -707,6 +734,94 @@ pub fn call(v: &mut Viewer, name: &str, a: &Value, dark: bool, live: bool) -> Re
             let hidden = v.hidden.iter().filter(|&&h| h).count();
             let faded = v.alpha.iter().zip(&v.hidden).filter(|(&x, &h)| !h && x < 0.995).count();
             Ok(Outcome::Text(format!("{}. Now {hidden} hidden, {faded} see-through.", if done.is_empty() { "Nothing changed".to_string() } else { done.join(", ") })))
+        }
+        "list_nets" => {
+            let b = board(v)?;
+            let q = arg_str(&a, "filter").unwrap_or("").to_lowercase();
+            let limit = arg_usize(&a, "limit").unwrap_or(300).clamp(1, 5000);
+            let rows: Vec<(u32, usize)> = v.net_order.iter().copied().filter(|(n, _)| q.is_empty() || b.nets[*n as usize].to_lowercase().contains(&q)).collect();
+            let mut out = format!("{} nets match.\nnet | pads | vias | track mm | layers\n", rows.len());
+            for (n, _) in rows.iter().take(limit) {
+                let i = stack::net_info(b, *n);
+                out += &format!("{} | {} | {} | {:.1} | {}\n", b.nets[*n as usize], i.pads, i.vias, i.length, i.layers.join(", "));
+            }
+            Ok(Outcome::Text(out))
+        }
+        "highlight_net" => {
+            let b = board(v)?.clone();
+            let name = arg_str(&a, "net").unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                v.set_net(None);
+                return Ok(Outcome::Text("No net highlighted.".into()));
+            }
+            let n = b.nets.iter().position(|x| x.eq_ignore_ascii_case(&name)).filter(|&i| i > 0).ok_or_else(|| format!("No net {name} on this board (see list_nets)"))? as u32;
+            v.set_net(Some(n));
+            let i = stack::net_info(&b, n);
+            Ok(Outcome::Text(format!("Highlighted {}: {} pads, {} vias, {:.1} mm of track, layers {}", b.nets[n as usize], i.pads, i.vias, i.length, i.layers.join(", "))))
+        }
+        "set_layer_stack" => {
+            let b = board(v)?.clone();
+            if let Some(x) = arg_bool(&a, "show") {
+                v.set_stack(x);
+            }
+            if let Some(x) = arg_f32(&a, "explode") {
+                v.explode = x.clamp(0.0, 1.0);
+                v.explode_slider = None;
+                v.rebuild_scene();
+            }
+            if arg_bool(&a, "show_all") == Some(true) {
+                v.layer_solo = false;
+                v.layer_looks.iter_mut().for_each(|l| l.visible = true);
+                v.update_opacity();
+            }
+            if let Some(name) = arg_str(&a, "layer") {
+                let i = b.stackup.iter().position(|l| l.name.eq_ignore_ascii_case(name) || l.label.eq_ignore_ascii_case(name)).ok_or_else(|| format!("No layer {name} in the stack"))?;
+                v.select_layer(Some(i));
+                if let Some(x) = arg_bool(&a, "solo") {
+                    v.layer_solo = x;
+                    v.update_opacity();
+                }
+                let color = match arg_str(&a, "color") {
+                    Some(c) => {
+                        let h = c.trim().trim_start_matches('#');
+                        let x = u32::from_str_radix(h, 16).map_err(|_| format!("Colour {c} is not #rrggbb"))?;
+                        Some([(x >> 16 & 255) as f32 / 255.0, (x >> 8 & 255) as f32 / 255.0, (x & 255) as f32 / 255.0])
+                    }
+                    None => None,
+                };
+                let (vis, op) = (arg_bool(&a, "visible"), arg_f32(&a, "opacity"));
+                v.set_layer_look(i, |l| {
+                    if let Some(x) = vis {
+                        l.visible = x;
+                    }
+                    if let Some(x) = op {
+                        l.opacity = x.clamp(0.0, 1.0);
+                    }
+                    if let Some(c) = color {
+                        l.color = c;
+                    }
+                });
+                v.layer_slider_for = None;
+            }
+            let mut out = format!("Layer stack {}, explode {:.0}%{}\n", if v.stack_on { "shown" } else { "off (ordinary board)" }, v.explode * 100.0, if v.layer_solo { ", one layer alone" } else { "" });
+            for (i, (l, look)) in b.stackup.iter().zip(&v.layer_looks).enumerate() {
+                let shown = look.visible && (!v.layer_solo || v.layer_sel == Some(i));
+                let c = look.color.map(|x| (x.clamp(0.0, 1.0) * 255.0) as u32);
+                out += &format!(
+                    "{}{} | {:?} | {:.3} mm | {} | opacity {:.0}% | #{:02x}{:02x}{:02x}{}\n",
+                    l.name,
+                    if l.label.is_empty() { String::new() } else { format!(" ({})", l.label) },
+                    l.kind,
+                    l.thickness,
+                    if shown { "shown" } else { "hidden" },
+                    look.opacity * 100.0,
+                    c[0],
+                    c[1],
+                    c[2],
+                    if l.material.is_empty() { String::new() } else { format!(" | {}", l.material) }
+                );
+            }
+            Ok(Outcome::Text(out))
         }
         "measure" => {
             let p = point(v, a.get("from").ok_or("from is required")?)?;

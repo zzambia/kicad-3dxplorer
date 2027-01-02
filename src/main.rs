@@ -19,6 +19,7 @@ mod sample;
 mod scene;
 mod sexpr;
 mod sheet;
+mod stack;
 mod step;
 mod texture;
 mod vrml;
@@ -332,8 +333,9 @@ struct Viewer {
     preset: Option<Preset>,
     bg3d: Bg3D,
     theme_choice: ThemeChoice,
-    /// Which sidebar sections are open: view, colour, board, measurements, components.
-    open_sections: [bool; 5],
+    /// Which sidebar sections are open: view, colour, board, measurements,
+    /// components, layer stack, nets.
+    open_sections: [bool; 7],
     /// A short message for the status bar (e.g. picture saved) and when it was set.
     notice: Option<(String, Instant)>,
     title: String,
@@ -410,6 +412,25 @@ struct Viewer {
     mcp_live: Option<mcp::Live>,
     /// Turn agent control on at the first frame (`--mcp-window`).
     mcp_auto: bool,
+    /// Draw the board as its layer stack (see stack.rs).
+    stack_on: bool,
+    /// How far apart the layers are drawn, 0..1.
+    explode: f32,
+    /// Colour, visibility and opacity of each layer of the stackup.
+    layer_looks: Vec<stack::LayerLook>,
+    /// The layer picked in the list, and whether only it is shown.
+    layer_sel: Option<usize>,
+    layer_solo: bool,
+    /// Flat shapes of every layer (made when first needed).
+    stack_geo: Option<Arc<stack::StackGeo>>,
+    explode_slider: Option<Entity<SliderState>>,
+    layer_slider: Option<Entity<SliderState>>,
+    layer_slider_for: Option<usize>,
+    /// The highlighted net (index into the board's nets).
+    net: Option<u32>,
+    /// Nets in list order, with their pad counts.
+    net_order: Rc<Vec<(u32, usize)>>,
+    net_scroll: UniformListScrollHandle,
 }
 
 /// The component list never gets shorter than this; the sidebar scrolls instead.
@@ -419,6 +440,23 @@ const COMP_ROW_H: f32 = 30.0;
 /// Side of the light position pad, and of the light's dot on it (pixels).
 const LIGHT_PAD: f32 = 112.0;
 const LIGHT_DOT: f32 = 16.0;
+/// Colours offered for a layer of the stack.
+const LAYER_PALETTE: [[f32; 3]; 14] = [
+    [0.83, 0.56, 0.30],
+    [0.85, 0.70, 0.25],
+    [0.80, 0.20, 0.20],
+    [0.95, 0.55, 0.15],
+    [0.95, 0.85, 0.20],
+    [0.20, 0.65, 0.30],
+    [0.10, 0.45, 0.20],
+    [0.20, 0.75, 0.85],
+    [0.20, 0.40, 0.85],
+    [0.55, 0.30, 0.80],
+    [0.90, 0.40, 0.65],
+    [0.78, 0.72, 0.48],
+    [0.95, 0.95, 0.95],
+    [0.15, 0.15, 0.17],
+];
 /// Path-traced samples averaged before the window stops refining a still view.
 const PT_TARGET: u32 = 256;
 
@@ -452,7 +490,7 @@ impl Viewer {
             preset: Some(Preset::Iso),
             bg3d: Bg3D::Auto,
             theme_choice: ThemeChoice::System,
-            open_sections: [true, true, false, false, true],
+            open_sections: [true, true, false, false, true, false, false],
             notice: None,
             title: String::new(),
             axes: true,
@@ -503,11 +541,30 @@ impl Viewer {
             light_drag: false,
             mcp_live: None,
             mcp_auto: std::env::args().any(|a| a == "--mcp-window"),
+            stack_on: std::env::args().any(|a| a == "--stack"),
+            explode: std::env::args().skip_while(|a| a != "--explode").nth(1).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 1.0),
+            layer_looks: Vec::new(),
+            layer_sel: None,
+            layer_solo: false,
+            stack_geo: None,
+            explode_slider: None,
+            layer_slider: None,
+            layer_slider_for: None,
+            net: None,
+            net_order: Rc::new(Vec::new()),
+            net_scroll: UniformListScrollHandle::new(),
             sidebar_bottom: Rc::new(std::cell::Cell::new(0.0)),
         };
         match file {
             Some(p) => v.load_path(p),
             None => v.load_sample(),
+        }
+        // `--net <name>`: highlight that net from the start.
+        if let Some(name) = std::env::args().skip_while(|a| a != "--net").nth(1) {
+            let found = v.board.as_ref().and_then(|b| b.nets.iter().position(|n| n.eq_ignore_ascii_case(&name)));
+            if let Some(i) = found {
+                v.set_net(Some(i as u32));
+            }
         }
         v
     }
@@ -584,6 +641,26 @@ impl Viewer {
         let longest = order.iter().map(|&i| board.footprints[i].reference.chars().count()).max().unwrap_or(0);
         self.ref_w = (longest as f32 * 8.2 + 6.0).clamp(52.0, 104.0);
         self.comp_order = Rc::new(order);
+        // Layers and nets of the new board.
+        let (mask, _) = self.look.mask_color.rgb();
+        self.layer_looks = stack::default_looks(&board, mask.map(|c| c as f32 / 255.0));
+        self.layer_sel = None;
+        self.layer_solo = false;
+        self.layer_slider_for = None;
+        self.stack_geo = None;
+        self.net = None;
+        let mut pads = vec![0usize; board.nets.len()];
+        for p in board.footprints.iter().flat_map(|f| &f.pads) {
+            if let Some(c) = pads.get_mut(p.net as usize) {
+                *c += 1;
+            }
+        }
+        let mut nets: Vec<(u32, usize)> = (1..board.nets.len() as u32).map(|i| (i, pads[i as usize])).collect();
+        nets.sort_by_cached_key(|(i, _)| {
+            let name = &board.nets[*i as usize];
+            (name.starts_with("unconnected") || name.starts_with("Net-("), natural_key(name))
+        });
+        self.net_order = Rc::new(nets);
         self.board = Some(Arc::new(board));
         self.selected = None;
         self.measures.clear();
@@ -607,7 +684,20 @@ impl Viewer {
         let silk = self.look.mask_color.silk();
         self.sopts.silk = self.look.silk.then(|| [silk[0] as f32 / 255.0, silk[1] as f32 / 255.0, silk[2] as f32 / 255.0]);
         let (Some(board), Some(m), Some((top, bottom))) = (&self.board, &self.masks, &self.textures) else { return };
-        let (scene, info) = scene::build(board, m, top.clone(), bottom.clone(), &self.sopts, &mut self.cache);
+        if (self.stack_on || self.net.is_some()) && self.stack_geo.is_none() {
+            self.stack_geo = Some(Arc::new(stack::build(board)));
+        }
+        let layers = scene::Layers {
+            geo: self.stack_geo.clone(),
+            stack: self.stack_on.then(|| stack::StackView {
+                explode: self.explode,
+                looks: self.layer_looks.clone(),
+                net: self.net,
+                obj_base: board.footprints.len() as u32 + 1,
+            }),
+            net: self.net,
+        };
+        let (scene, info) = scene::build(board, m, top.clone(), bottom.clone(), &self.sopts, &mut self.cache, &layers);
         self.scene = Arc::new(scene);
         self.info = Some(info);
         self.version += 1;
@@ -870,7 +960,17 @@ impl Viewer {
 
     /// Recompute what the renderer gets from the hidden flags and opacities.
     fn update_opacity(&mut self) {
-        let v: Vec<f32> = self.alpha.iter().zip(&self.hidden).map(|(&a, &h)| if h { 0.0 } else { a }).collect();
+        // One layer alone: the components step aside too.
+        let solo = self.stack_on && self.layer_solo && self.layer_sel.is_some();
+        let mut v: Vec<f32> = self.alpha.iter().zip(&self.hidden).map(|(&a, &h)| if h || solo { 0.0 } else { a }).collect();
+        // The layers of the stack come after the components (their object ids
+        // follow the components').
+        if self.stack_on {
+            for (i, l) in self.layer_looks.iter().enumerate() {
+                let on = l.visible && (!self.layer_solo || self.layer_sel == Some(i));
+                v.push(if on { l.opacity.clamp(0.0, 1.0) } else { 0.0 });
+            }
+        }
         self.opacity = Arc::new(v);
         self.vis_ver += 1;
         // Measuring hover may have snapped to a part that is now hidden.
@@ -1021,12 +1121,18 @@ impl Viewer {
                     _ => {}
                 }
             } else if !d.moved && d.button == MouseButton::Left {
-                self.selected = match self.pick(d.start) {
-                    Some(id) if id > 0 => Some(id as usize - 1),
+                let n_fp = self.board.as_ref().map(|b| b.footprints.len()).unwrap_or(0);
+                let id = self.pick(d.start);
+                self.selected = match id {
+                    Some(id) if id > 0 && (id as usize) <= n_fp => Some(id as usize - 1),
                     _ => None,
                 };
                 if let Some(i) = self.selected {
                     self.reveal_in_list(i);
+                } else {
+                    // Copper of the board or of a layer: highlight its net.
+                    let net = self.net_under(d.start, id.unwrap_or(0));
+                    self.set_net(net);
                 }
             }
             cx.notify();
@@ -2089,6 +2195,9 @@ impl Viewer {
                 })))
             });
         let n_measures = self.measures.len();
+        let layers_panel = self.render_layers_panel(cx);
+        let nets_panel = self.render_nets_panel(cx);
+        let n_nets = self.net_order.len();
 
         let view = cx.entity().downgrade();
         let open = self.open_sections;
@@ -2101,11 +2210,15 @@ impl Viewer {
             .item(|it| it.open(open[0]).accessibility_label(t!("sec-view")).title(title(Icon::new(IconName::Eye), t!("sec-view"))).child(toggles))
             .item(|it| it.open(open[1]).accessibility_label(t!("sec-mask")).title(title(Icon::new(IconName::Palette), t!("sec-mask"))).child(colors))
             .item(|it| it.open(open[2]).accessibility_label(t!("sec-board")).title(title(Icon::new(IconName::Info), t!("sec-board"))).child(info))
+            .item(|it| it.open(open[5]).accessibility_label(t!("sec-layers")).title(title(Icon::from(Lucide::Layers), t!("sec-layers"))).child(layers_panel))
+            .item(|it| it.open(open[6]).accessibility_label(t!("sec-nets-plain")).title(title(Icon::from(Lucide::Waypoints), t!("sec-nets", n = n_nets))).child(nets_panel))
             .item(|it| it.open(open[3]).accessibility_label(t!("view-measures-header")).title(title(Icon::from(Lucide::Ruler), t!("sec-measures", n = n_measures))).child(measures))
             .item(|it| it.open(open[4]).accessibility_label(t!("info-components")).title(title(Icon::new(IconName::Cpu), t!("sec-components", n = count))).child(components))
             .on_toggle_click(move |indices, _, cx| {
                 let _ = view.update(cx, |v, cx| {
-                    v.open_sections = [0, 1, 2, 3, 4].map(|i| indices.contains(&i));
+                    // Sections by position in the sidebar -> by meaning (see `open_sections`).
+                    let pos = [0usize, 1, 2, 5, 6, 3, 4];
+                    v.open_sections = [0, 1, 2, 3, 4, 5, 6].map(|k| indices.contains(&pos[k]));
                     cx.notify();
                 });
             });
@@ -2131,6 +2244,373 @@ impl Viewer {
                     })
                     .child(div().id("sidebar-scroll").size_full().px_1().overflow_y_scrollbar().child(accordion)),
             )
+    }
+
+    /// The layer stack section: the switch, how far apart the layers are, a
+    /// row per layer (eye, colour, name, thickness) and the picked layer's
+    /// colour, opacity and stepping buttons.
+    fn render_layers_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(b) = self.board.clone() else { return div().into_any_element() };
+        let mut panel = v_flex().gap_2().child(
+            Switch::new("sw-stack").label(t!("sw-stack")).checked(self.stack_on).small().tooltip(t!("sw-stack-tip")).on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.set_stack(*v);
+                cx.notify();
+            })),
+        );
+        if !self.stack_on {
+            return panel.child(div().text_xs().text_color(theme.muted_foreground).child(t!("layers-off-hint"))).into_any_element();
+        }
+        if let Some(sl) = self.explode_slider.clone() {
+            panel = panel.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .child(div().text_color(theme.muted_foreground).child(t!("layers-explode")))
+                    .child(div().flex_1().child(Slider::new(&sl).accessibility_label(t!("layers-explode"))))
+                    .child(div().w(px(40.0)).text_right().child(format!("{:.0}%", self.explode * 100.0))),
+            );
+        }
+        let swatch = |c: [f32; 3]| -> Hsla { rgb(((c[0].clamp(0.0, 1.0) * 255.0) as u32) << 16 | ((c[1].clamp(0.0, 1.0) * 255.0) as u32) << 8 | (c[2].clamp(0.0, 1.0) * 255.0) as u32).into() };
+        let mut rows = v_flex().gap_0p5();
+        for (i, (l, look)) in b.stackup.iter().zip(&self.layer_looks).enumerate() {
+            let sel = self.layer_sel == Some(i);
+            let shown = look.visible && (!self.layer_solo || sel);
+            let name = if l.label.is_empty() { l.name.clone() } else { format!("{} ({})", l.name, l.label) };
+            let thick = if l.thickness > 0.0 { format!("{:.3} mm", l.thickness) } else { String::new() };
+            let kind = t!(match l.kind {
+                pcb::LayerKind::Copper => "kind-copper",
+                pcb::LayerKind::Dielectric => "kind-dielectric",
+                pcb::LayerKind::Mask => "kind-mask",
+                pcb::LayerKind::Silk => "kind-silk",
+                pcb::LayerKind::Paste => "kind-paste",
+            });
+            let tip = if l.material.is_empty() { kind.clone() } else { format!("{kind}: {}", l.material) };
+            rows = rows.child(
+                h_flex()
+                    .id(("layer", i))
+                    .w_full()
+                    .h(px(26.0))
+                    .px_1()
+                    .gap_2()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(sel, |d| d.bg(theme.list_active))
+                    .hover(|d| d.bg(theme.list_hover))
+                    .when(!shown, |d| d.opacity(0.45))
+                    .child(
+                        Button::new(("layer-eye", i))
+                            .icon(if look.visible { Lucide::Eye } else { Lucide::EyeOff })
+                            .xsmall()
+                            .ghost()
+                            .tooltip(t!("layer-visible-tip"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_layer_look(i, |l| l.visible = !l.visible);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_none().size(px(14.0)).rounded_sm().border_1().border_color(theme.border).bg(swatch(look.color)).opacity(look.opacity.max(0.25)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(thick))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = if this.layer_sel == Some(i) && !this.layer_solo { None } else { Some(i) };
+                        this.select_layer(next);
+                        cx.notify();
+                    })),
+            );
+        }
+        panel = panel.child(rows);
+        let n = self.layer_looks.len();
+        if let Some(i) = self.layer_sel {
+            let look = self.layer_looks[i];
+            let step = |d: isize| move |this: &mut Viewer, _: &ClickEvent, _: &mut Window, cx: &mut Context<Viewer>| {
+                let cur = this.layer_sel.unwrap_or(0) as isize;
+                let next = (cur + d).rem_euclid(this.layer_looks.len().max(1) as isize) as usize;
+                this.select_layer(Some(next));
+                cx.notify();
+            };
+            let mut palette = h_flex().gap_1().flex_wrap();
+            for (k, c) in LAYER_PALETTE.iter().enumerate() {
+                let c = *c;
+                let active = (0..3).all(|j| (look.color[j] - c[j]).abs() < 0.01);
+                palette = palette.child(
+                    div()
+                        .id(("layer-color", k))
+                        .size(px(20.0))
+                        .rounded_full()
+                        .bg(swatch(c))
+                        .border_2()
+                        .border_color(if active { theme.primary } else { theme.border })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(i) = this.layer_sel {
+                                this.set_layer_look(i, |l| l.color = c);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(
+                v_flex()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(Button::new("layer-prev").icon(IconName::ChevronUp).xsmall().outline().tooltip(t!("layer-prev")).on_click(cx.listener(step(-1))))
+                            .child(Button::new("layer-next").icon(IconName::ChevronDown).xsmall().outline().tooltip(t!("layer-next")).on_click(cx.listener(step(1))))
+                            .child({
+                                let b = Button::new("layer-solo").icon(Lucide::Focus).label(t!("layer-solo")).xsmall().on_click(cx.listener(|this, _, _, cx| {
+                                    this.layer_solo = !this.layer_solo;
+                                    this.update_opacity();
+                                    cx.notify();
+                                }));
+                                if self.layer_solo { b.primary() } else { b.outline() }
+                            })
+                            .child(div().flex_1())
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{}/{}", i + 1, n))),
+                    )
+                    .when_some(self.layer_slider.clone(), |el, sl| {
+                        el.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .text_sm()
+                                .child(div().text_color(theme.muted_foreground).child(t!("layer-opacity")))
+                                .child(div().flex_1().child(Slider::new(&sl).accessibility_label(t!("layer-opacity"))))
+                                .child(div().w(px(40.0)).text_right().child(format!("{:.0}%", look.opacity * 100.0))),
+                        )
+                    })
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t!("layer-color")))
+                    .child(palette),
+            );
+        } else {
+            panel = panel.child(div().text_xs().text_color(theme.muted_foreground).child(t!("layers-hint")));
+        }
+        let all_shown = self.layer_looks.iter().all(|l| l.visible) && !self.layer_solo;
+        panel
+            .child(Button::new("layers-show-all").icon(Lucide::Eye).label(t!("layers-show-all")).xsmall().outline().disabled(all_shown).on_click(cx.listener(|this, _, _, cx| {
+                this.layer_solo = false;
+                for l in &mut this.layer_looks {
+                    l.visible = true;
+                }
+                this.update_opacity();
+                cx.notify();
+            })))
+            .into_any_element()
+    }
+
+    /// The nets section: what the highlighted net is, and every net of the
+    /// board (only the rows in view are built).
+    fn render_nets_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(b) = self.board.clone() else { return div().into_any_element() };
+        if self.net_order.is_empty() {
+            return div().text_xs().text_color(theme.muted_foreground).child(t!("nets-none")).into_any_element();
+        }
+        let list = uniform_list("nets", self.net_order.len(), cx.processor(|this: &mut Viewer, range: std::ops::Range<usize>, _window, cx| this.net_rows(range, cx)))
+            .track_scroll(&self.net_scroll)
+            .size_full()
+            .pr_3();
+        let list = div()
+            .relative()
+            .w_full()
+            .h(px(220.0))
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .p_1()
+            .child(list)
+            .child(div().absolute().top_0().right_0().bottom_0().w(Scrollbar::width()).child(Scrollbar::vertical(&self.net_scroll)));
+        v_flex()
+            .gap_2()
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t!("nets-hint")))
+            .when_some(self.net, |el, n| {
+                let info = stack::net_info(&b, n);
+                el.child(
+                    v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().size(px(12.0)).rounded_full().bg(rgb(0xffdb1f)))
+                                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(b.nets.get(n as usize).cloned().unwrap_or_default()))
+                                .child(Button::new("net-clear").icon(IconName::Close).xsmall().ghost().tooltip(t!("net-clear")).on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_net(None);
+                                    cx.notify();
+                                }))),
+                        )
+                        .child(div().text_xs().child(t!("net-info", pads = info.pads, vias = info.vias, len = format!("{:.1}", info.length))))
+                        .when(!info.layers.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(t!("net-layers", layers = info.layers.join(", "))))),
+                )
+            })
+            .child(list)
+            .into_any_element()
+    }
+
+    fn net_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(b) = self.board.clone() else { return Vec::new() };
+        let theme = cx.theme().clone();
+        let order = self.net_order.clone();
+        order[range.start.min(order.len())..range.end.min(order.len())]
+            .iter()
+            .map(|&(n, pads)| {
+                let sel = self.net == Some(n);
+                h_flex()
+                    .id(("net", n as usize))
+                    .w_full()
+                    .h(px(COMP_ROW_H))
+                    .px_2()
+                    .gap_2()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(sel, |d| d.bg(theme.list_active))
+                    .hover(|d| d.bg(theme.list_hover))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(sel, |d| d.font_weight(FontWeight::SEMIBOLD)).child(b.nets.get(n as usize).cloned().unwrap_or_default()))
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(t!("net-pads", n = pads)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = if this.net == Some(n) { None } else { Some(n) };
+                        this.set_net(next);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The highlighted net's name over the 3D view, with a button to stop.
+    fn render_net_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let n = self.net?;
+        let b = self.board.as_ref()?;
+        let theme = cx.theme();
+        let info = stack::net_info(b, n);
+        Some(
+            h_flex()
+                .id("net-pill")
+                .absolute()
+                .top_3()
+                .left(relative(0.5))
+                .ml(px(-170.0))
+                .w(px(340.0))
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover.opacity(0.94))
+                .shadow_md()
+                .text_sm()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().flex_none().size(px(12.0)).rounded_full().bg(rgb(0xffdb1f)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(b.nets.get(n as usize).cloned().unwrap_or_default()))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t!("net-info", pads = info.pads, vias = info.vias, len = format!("{:.1}", info.length)))),
+                )
+                .child(Button::new("net-pill-clear").icon(IconName::Close).xsmall().ghost().tooltip(t!("net-clear")).on_click(cx.listener(|this, _, _, cx| {
+                    this.set_net(None);
+                    cx.notify();
+                })))
+                .into_any_element(),
+        )
+    }
+
+    /// The net of the copper under the mouse: on the layer clicked in the
+    /// layer stack, or on the outer copper of the ordinary board.
+    fn net_under(&mut self, pos: Point<Pixels>, id: u32) -> Option<u32> {
+        let b = self.board.clone()?;
+        let p = {
+            let vs = self.view.borrow();
+            let bounds = vs.bounds?;
+            let f = vs.frame.as_ref()?;
+            let cam = vs.key.as_ref()?.cam;
+            let x = f32::from(pos.x - bounds.origin.x) * vs.scale;
+            let y = f32::from(pos.y - bounds.origin.y) * vs.scale;
+            if x < 0.0 || y < 0.0 || x >= f.w as f32 || y >= f.h as f32 {
+                return None;
+            }
+            f.point_at(&cam, x as usize, y as usize)?
+        };
+        if self.stack_geo.is_none() {
+            self.stack_geo = Some(Arc::new(stack::build(&b)));
+        }
+        let geo = self.stack_geo.clone()?;
+        let base = b.footprints.len() as u32 + 1;
+        let layer = if self.stack_on && id >= base {
+            (id - base) as usize
+        } else if id == 0 && !self.stack_on {
+            let side = if p.z > b.thickness as f32 / 2.0 { b.copper_names.first() } else { b.copper_names.last() };
+            b.stackup.iter().position(|l| Some(&l.name) == side)?
+        } else {
+            return None;
+        };
+        (b.stackup.get(layer)?.kind == pcb::LayerKind::Copper).then_some(())?;
+        stack::net_at(&geo, layer, (p.x as f64, -p.y as f64))
+    }
+
+    /// Highlight a net (None: none).
+    fn set_net(&mut self, net: Option<u32>) {
+        if net == self.net {
+            return;
+        }
+        self.net = net;
+        self.rebuild_scene();
+        if let Some(n) = net {
+            if let Some(row) = self.net_order.iter().position(|(i, _)| *i == n) {
+                self.net_scroll.scroll_to_item(row, ScrollStrategy::Center);
+            }
+        }
+    }
+
+    /// Show the board as its layer stack, or as the ordinary board.
+    fn set_stack(&mut self, on: bool) {
+        if on == self.stack_on {
+            return;
+        }
+        self.stack_on = on;
+        self.update_opacity();
+        self.rebuild_scene();
+    }
+
+    /// Change one layer's look; colour changes rebuild the scene, the rest only
+    /// the opacities.
+    fn set_layer_look(&mut self, i: usize, f: impl FnOnce(&mut stack::LayerLook)) {
+        let Some(l) = self.layer_looks.get_mut(i) else { return };
+        let before = *l;
+        f(l);
+        let after = *l;
+        if before.color != after.color {
+            self.rebuild_scene();
+        }
+        self.update_opacity();
+    }
+
+    /// Pick a layer in the list (and show only it, when showing one at a time).
+    fn select_layer(&mut self, i: Option<usize>) {
+        self.layer_sel = i.filter(|&i| i < self.layer_looks.len());
+        self.update_opacity();
     }
 
     /// Let AI agents control this window (MCP), or stop letting them.
@@ -2516,6 +2996,49 @@ impl Render for Viewer {
             }
         }
 
+        // The layer stack's sliders: made once, the opacity one kept in step
+        // with the picked layer.
+        if self.explode_slider.is_none() {
+            let start = self.explode * 100.0;
+            let s = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(start));
+            cx.subscribe(&s, |this, _, ev: &SliderEvent, cx| {
+                // The layers are laid out again when the slider is let go.
+                match ev {
+                    SliderEvent::Change(v) => this.explode = (v.start() / 100.0).clamp(0.0, 1.0),
+                    SliderEvent::Release(v) => {
+                        this.explode = (v.start() / 100.0).clamp(0.0, 1.0);
+                        this.rebuild_scene();
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+            self.explode_slider = Some(s);
+        }
+        if self.layer_slider.is_none() {
+            let s = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0).default_value(100.0));
+            cx.subscribe(&s, |this, _, ev: &SliderEvent, cx| {
+                let (SliderEvent::Change(v) | SliderEvent::Release(v)) = ev;
+                if let Some(i) = this.layer_sel {
+                    let a = (v.start() / 100.0).clamp(0.0, 1.0);
+                    if this.layer_looks.get(i).map(|l| (l.opacity - a).abs() > 1e-4).unwrap_or(false) {
+                        this.set_layer_look(i, |l| l.opacity = a);
+                        this.quick_preview(cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+            self.layer_slider = Some(s);
+        }
+        if self.layer_slider_for != self.layer_sel {
+            self.layer_slider_for = self.layer_sel;
+            if let (Some(s), Some(i)) = (self.layer_slider.clone(), self.layer_sel) {
+                let a = self.layer_looks.get(i).map(|l| l.opacity).unwrap_or(1.0) * 100.0;
+                s.update(cx, |s, cx| s.set_value(a, window, cx));
+            }
+        }
+
         // `--mcp-window`: agents may control this window from the start.
         if self.mcp_auto {
             self.mcp_auto = false;
@@ -2758,6 +3281,7 @@ impl Render for Viewer {
             .child(hint)
             .children(self.render_selection(cx))
             .children(self.render_light_panel(cx))
+            .children(self.render_net_pill(cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_down))
@@ -3394,7 +3918,7 @@ fn main() {
                     win_size = (f32::max(w, 800.0), f32::max(h, 500.0));
                 }
             }
-        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" || a == "--rt" || a == "--light" {
+        } else if a == "--style" || a == "--measure" || a == "--lang" || a == "--hide" || a == "--opacity" || a == "--rt" || a == "--light" || a == "--explode" || a == "--net" {
             args.next();
         } else if a == "--pathtrace" {
             // Optional sample count (used by --export).
@@ -3449,7 +3973,7 @@ fn main() {
             }
             v.theme_choice = theme;
             if let Some(o) = &open {
-                v.open_sections = [0, 1, 2, 3, 4].map(|i| o.contains(&(i as usize)));
+                v.open_sections = [0, 1, 2, 3, 4, 5, 6].map(|i| o.contains(&(i as usize)));
             }
             if let Some(s) = style {
                 v.style = s;
@@ -3476,7 +4000,7 @@ fn main() {
 }
 
 // The standard component icons, plus the few extra ones used by measuring and drawing sheets.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus, Lightbulb, Cloud, LampDesk, RotateCcw, Bot]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Ruler, Printer, LayoutGrid, Magnet, Trash, Cuboid, Languages, Eye, EyeOff, Focus, Lightbulb, Cloud, LampDesk, RotateCcw, Bot, Layers, Waypoints]);
 
 struct AppAssets;
 

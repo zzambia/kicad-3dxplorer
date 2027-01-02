@@ -25,6 +25,25 @@ Changes not yet assigned to a version go under "Unreleased".
 
 ## Unreleased
 
+## 0.19.0 — 2027-01-02
+
+### Added
+- Layer stack view (sidebar **Layer stack**, or `--stack`): the board drawn
+  as its layers, to scale from its stackup (or a plain one when the board
+  has none): copper layers with their tracks, pads, vias and zone fills,
+  insulating layers, solder mask, silkscreen and paste. **Explode**
+  (`--explode`) pulls the layers apart; each layer can be hidden, made
+  see-through or recoloured, or shown alone and stepped through one after
+  another; the components ride on the outer layers.
+- Net highlighting (sidebar **Nets**, `--net`): every net with its pad
+  count; pick one, or click copper in the view, and its tracks, pads, vias
+  and zones light up on every layer, in the ordinary view and in the layer
+  stack; a bar over the view shows its pads, vias, track length and layers.
+- MCP tools `list_nets`, `highlight_net` and `set_layer_stack`.
+- The board reader keeps each track's, pad's, via's and zone's net (KiCad 5
+  to 9 net numbers and KiCad 10 net names), blind and buried via spans, and
+  the stackup with the designer's layer names.
+
 ## 0.18.0 — 2027-01-01
 
 ### Fixed
